@@ -1,0 +1,382 @@
+# Pilotage des antennes — API REST & interface de supervision
+
+API REST de production permettant aux techniciens de piloter le statut des antennes du réseau mobile (plus de 100 000 antennes), accompagnée d'une page de supervision légère.
+
+- **Stack :** PHP 8.4 (typage strict), Symfony 7.4 LTS, PostgreSQL 17, Doctrine ORM + Migrations
+- **Lancement :** Docker Compose (FrankenPHP + PostgreSQL)
+- **Documentation interactive :** Swagger UI sur `http://localhost:8080/api/doc`
+
+---
+
+## Sommaire
+
+1. [Note technique](#1-note-technique)
+2. [Démarrage rapide](#2-démarrage-rapide)
+3. [Configuration](#3-configuration)
+4. [API](#4-api)
+5. [Exemples d'appels `curl`](#5-exemples-dappels-curl)
+6. [Tests et qualité](#6-tests-et-qualité)
+7. [Modèle de données](#7-modèle-de-données)
+8. [Interface de supervision](#8-interface-de-supervision)
+9. [Arbitrages](#9-arbitrages)
+10. [Limites et pistes d'amélioration](#10-limites-et-pistes-damélioration)
+
+---
+
+## 1. Note technique
+
+**Choix du framework.** J'ai choisi Symfony 7.4 LTS pour son typage strict de bout en bout : entités Doctrine aux propriétés explicites, DTO d'entrée désérialisés et validés avant d'atteindre le contrôleur (`#[MapRequestPayload]`, `#[MapQueryString]`). Son composant Security fournit nativement l'authentification par Bearer Token, et le support long terme de la version LTS convient à un outil de production. J'ai volontairement écarté API Platform : il aurait masqué dans des processors la logique métier que ce test cherche justement à évaluer.
+
+**Unicité de l'intervention active (gestion de la concurrence).** L'invariant est garanti à deux niveaux. Un **index unique partiel PostgreSQL** sur `intervention(antenna_id) WHERE ended_at IS NULL` le rend inviolable au niveau de la base, quel que soit le chemin d'écriture (requêtes concurrentes, script SQL, futur bug applicatif). La création et la clôture s'exécutent par ailleurs dans une **transaction avec verrou pessimiste** (`SELECT … FOR UPDATE`) sur la ligne de l'antenne : les opérations concurrentes sur une même antenne sont sérialisées sans bloquer les autres antennes, et la cohérence entre les interventions et le statut `UP`/`DOWN` est préservée. Toute tentative de doublon, y compris une violation de l'index levée par la base, est restituée en **409 Conflict** explicite.
+
+---
+
+## 2. Démarrage rapide
+
+### Avec Docker (recommandé)
+
+Prérequis : Docker et Docker Compose v2, `make`.
+
+```bash
+make start      # construit et lance les conteneurs, attend qu'ils soient prêts
+make fixtures   # charge des antennes et interventions de démonstration
+```
+
+Les migrations sont exécutées automatiquement au démarrage du conteneur `app`.
+
+| URL | Contenu |
+|---|---|
+| http://localhost:8080 | Interface de supervision |
+| http://localhost:8080/api/doc | Documentation Swagger UI |
+| http://localhost:8080/api/doc.json | Spécification OpenAPI (aussi versionnée dans `docs/openapi.json`) |
+
+Autres commandes :
+
+| Commande | Effet |
+|---|---|
+| `make test` | Crée et migre la base de test, puis lance PHPUnit, PHPStan et PHP-CS-Fixer |
+| `make stop` | Arrête les conteneurs |
+
+### Sans Docker
+
+Prérequis : PHP 8.4 avec `pdo_pgsql`, Composer, la [Symfony CLI](https://symfony.com/download) et un PostgreSQL 17 local.
+
+```bash
+composer install
+# Adapter DATABASE_URL dans .env.local
+php bin/console doctrine:database:create
+php bin/console doctrine:migrations:migrate --no-interaction
+php bin/console doctrine:fixtures:load --no-interaction   # données de démonstration
+symfony serve
+```
+
+---
+
+## 3. Configuration
+
+| Variable | Rôle | Valeur de développement |
+|---|---|---|
+| `DATABASE_URL` | Connexion PostgreSQL | Pointe vers le service `database` |
+| `API_TOKENS` | Tokens acceptés pour les routes d'écriture, séparés par des virgules | `dev-token-change-me` |
+
+Les valeurs du fichier `.env` versionné sont **uniquement des valeurs de développement**. En production, elles sont remplacées par de vraies variables d'environnement ou par les secrets Symfony (`secrets:set`). Aucun vrai secret n'est commité.
+
+---
+
+## 4. API
+
+### Routes
+
+| Méthode | Route | Rôle | Authentification |
+|---|---|---|---|
+| `GET` | `/api/antennas` | Liste filtrée et paginée des antennes, avec leur dernière intervention | Non |
+| `POST` | `/api/antennas/{antennaId}/interventions` | Crée une intervention et passe l'antenne à `DOWN` | **Oui** |
+| `PATCH` | `/api/interventions/{id}/close` | Clôture l'intervention et repasse l'antenne à `UP` | **Oui** |
+
+### Authentification
+
+Les routes d'écriture exigent un en-tête `Authorization: Bearer <token>` (RFC 6750). Un token absent ou invalide renvoie **401**, avec l'en-tête `WWW-Authenticate: Bearer`. La liste reste publique : seule l'écriture est protégée, comme demandé.
+
+### Liste des antennes
+
+Paramètres de requête, tous facultatifs et validés strictement (une valeur invalide renvoie 422 au lieu d'être ignorée) :
+
+| Paramètre | Valeurs | Défaut |
+|---|---|---|
+| `city` | Texte | — |
+| `status` | `UP` ou `DOWN` | — |
+| `page` | Entier ≥ 1 | `1` |
+| `limit` | Entier entre 1 et 200 | `50` |
+
+Réponse `200` :
+
+```json
+{
+  "data": [
+    {
+      "id": "0192f3a1-7c2e-7b4a-9f10-3d5e8a6b2c41",
+      "name": "LYO-PART-0042",
+      "city": "Lyon",
+      "status": "DOWN",
+      "created_at": "2026-09-14T08:12:00+00:00",
+      "last_intervention": {
+        "id": "0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10",
+        "description": "Remplacement du module radio",
+        "technician_identity": "Camille Martin",
+        "priority": "HIGH",
+        "created_at": "2026-10-07T09:30:00+00:00",
+        "ended_at": null
+      }
+    }
+  ],
+  "meta": { "page": 1, "limit": 50, "total": 1284, "total_pages": 26 }
+}
+```
+
+`last_intervention` vaut `null` pour une antenne sans historique. Une création étant refusée tant qu'une intervention est active, **l'intervention active est toujours la dernière** : `last_intervention.ended_at === null` signifie que l'antenne a une intervention en cours.
+
+### Création d'une intervention
+
+Corps de la requête :
+
+| Champ | Type | Contraintes |
+|---|---|---|
+| `description` | string | Obligatoire, non vide |
+| `technician_identity` | string | Obligatoire, 255 caractères maximum |
+| `priority` | string | `LOW`, `MEDIUM` ou `HIGH` |
+
+Réponse **201** avec l'intervention créée, dont l'`id` sert ensuite à la clôture. L'antenne passe à `DOWN` dans la même transaction.
+
+Aucun en-tête `Location` n'est renvoyé : l'énoncé ne prévoit pas de route de lecture d'une intervention seule, et la réponse contient déjà toute la ressource. Un `Location` pointant vers une URL inexistante serait une erreur ; ajouter une quatrième route sortirait du périmètre demandé.
+
+### Clôture d'une intervention
+
+Pas de corps de requête : **c'est le serveur qui fixe `ended_at`**, le client ne peut pas choisir l'heure de fin. Réponse **200** avec l'intervention clôturée. L'antenne repasse à `UP` dans la même transaction.
+
+### Format des erreurs
+
+Toutes les erreurs suivent la RFC 9457 (*Problem Details*, `Content-Type: application/problem+json`) :
+
+```json
+{
+  "type": "https://api.example/errors/active-intervention-exists",
+  "title": "Active intervention already exists",
+  "status": 409,
+  "detail": "Antenna 0192f3a1-7c2e-7b4a-9f10-3d5e8a6b2c41 already has an active intervention (0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10)."
+}
+```
+
+| Code | Cas |
+|---|---|
+| `400` | JSON malformé |
+| `401` | Token absent ou invalide |
+| `404` | Antenne ou intervention introuvable |
+| `409` | Intervention active déjà existante sur l'antenne, ou intervention déjà clôturée |
+| `422` | Données invalides, avec le détail champ par champ dans `violations` |
+
+**Pourquoi 409 et non 422 pour la double intervention :** le payload est valide, c'est l'**état actuel de la ressource** qui empêche l'opération. C'est la définition même de 409 Conflict.
+
+---
+
+## 5. Exemples d'appels `curl`
+
+Les exemples utilisent [`jq`](https://jqlang.org/) pour extraire les identifiants.
+
+```bash
+API=http://localhost:8080/api
+TOKEN=dev-token-change-me
+```
+
+**Lister les antennes de Lyon actuellement en panne :**
+
+```bash
+curl -s "$API/antennas?city=Lyon&status=DOWN&limit=10" | jq
+```
+
+**Récupérer l'identifiant d'une antenne `UP` :**
+
+```bash
+ANTENNA_ID=$(curl -s "$API/antennas?status=UP&limit=1" | jq -r '.data[0].id')
+```
+
+**Créer une intervention (201) :**
+
+```bash
+curl -s -i -X POST "$API/antennas/$ANTENNA_ID/interventions" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"description": "Remplacement du module radio", "technician_identity": "Camille Martin", "priority": "HIGH"}'
+```
+
+**Recréer une intervention sur la même antenne (409) :**
+
+```bash
+curl -s -X POST "$API/antennas/$ANTENNA_ID/interventions" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"description": "Second passage", "technician_identity": "Alex Durand", "priority": "LOW"}' | jq
+```
+
+**Créer sans token (401) :**
+
+```bash
+curl -s -X POST "$API/antennas/$ANTENNA_ID/interventions" \
+  -H "Content-Type: application/json" \
+  -d '{"description": "Test", "technician_identity": "Alex Durand", "priority": "LOW"}' | jq
+```
+
+**Envoyer une priorité invalide (422) :**
+
+```bash
+curl -s -X POST "$API/antennas/$ANTENNA_ID/interventions" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"description": "Test", "technician_identity": "Alex Durand", "priority": "URGENT"}' | jq
+```
+
+**Clôturer l'intervention active (200), puis une seconde fois (409) :**
+
+```bash
+INTERVENTION_ID=$(curl -s "$API/antennas?status=DOWN&limit=200" \
+  | jq -r --arg id "$ANTENNA_ID" '.data[] | select(.id == $id) | .last_intervention.id')
+
+curl -s -X PATCH "$API/interventions/$INTERVENTION_ID/close" -H "Authorization: Bearer $TOKEN" | jq
+curl -s -X PATCH "$API/interventions/$INTERVENTION_ID/close" -H "Authorization: Bearer $TOKEN" | jq
+```
+
+**Démonstration manuelle de la concurrence :** deux créations lancées en parallèle sur la même antenne `UP` donnent toujours un `201` et un `409`, jamais deux `201`.
+
+```bash
+ANTENNA_ID=$(curl -s "$API/antennas?status=UP&limit=1" | jq -r '.data[0].id')
+for i in 1 2; do
+  curl -s -o /dev/null -w "%{http_code}\n" -X POST "$API/antennas/$ANTENNA_ID/interventions" \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -d '{"description": "Course", "technician_identity": "Tech '"$i"'", "priority": "MEDIUM"}' &
+done; wait
+```
+
+---
+
+## 6. Tests et qualité
+
+```bash
+make test
+```
+
+Cette commande enchaîne :
+
+- **PHPUnit** : tests d'intégration via `WebTestCase`, exécutés contre une **vraie base PostgreSQL** de test (`<base>_test`), dont le schéma est créé **par les migrations**. Les tests vérifient donc aussi la présence de l'index partiel et des contraintes `CHECK`. Chaque test s'exécute dans une transaction annulée à la fin (DAMADoctrineTestBundle). Les données sont créées avec Foundry ; les mêmes factories alimentent les fixtures de démonstration (DoctrineFixturesBundle).
+- **PHPStan** au niveau maximal, avec les extensions Symfony et Doctrine.
+- **PHP-CS-Fixer** en mode vérification.
+
+### Couverture
+
+| Test | Vérifications |
+|---|---|
+| **Création nominale** *(exigé)* | `201`, corps de réponse contenant l'intervention et son `id`, antenne passée à `DOWN` en base |
+| **Double intervention active** *(exigé)* | `409` Problem Details, une seule intervention active en base, statut inchangé |
+| Garantie de la base | Une insertion SQL directe d'une seconde intervention active lève une violation de contrainte unique |
+| Clôture nominale | `200`, `ended_at` renseigné, antenne repassée à `UP` |
+| Double clôture | `409` |
+| Authentification | `401` sans token et avec un token invalide |
+| Validation | `422` avec `violations` |
+| Ressource introuvable | `404` |
+| Liste | Filtres `city` et `status`, `last_intervention`, pagination |
+
+**Sur la concurrence réelle :** PHPUnit s'exécute dans un seul processus et ne peut pas reproduire deux requêtes réellement simultanées. Plutôt qu'un test fragile, le test « Garantie de la base » prouve que l'invariant tient quel que soit l'ordre d'arrivée des requêtes. La démonstration manuelle de la section 5 montre le comportement de bout en bout.
+
+---
+
+## 7. Modèle de données
+
+### `antenna`
+
+| Colonne | Type | Contraintes |
+|---|---|---|
+| `id` | `uuid` (v7) | PK |
+| `name` | `varchar(255)` | NOT NULL |
+| `city` | `varchar(100)` | NOT NULL |
+| `status` | `varchar(4)` | NOT NULL, `CHECK (status IN ('UP','DOWN'))`, défaut `UP` |
+| `created_at` | `timestamptz` | NOT NULL |
+
+Index : `(city, status)`.
+
+### `intervention`
+
+| Colonne | Type | Contraintes |
+|---|---|---|
+| `id` | `uuid` (v7) | PK |
+| `antenna_id` | `uuid` | NOT NULL, FK → `antenna(id)` `ON DELETE RESTRICT` |
+| `description` | `text` | NOT NULL |
+| `technician_identity` | `varchar(255)` | NOT NULL |
+| `priority` | `varchar(6)` | NOT NULL, `CHECK (priority IN ('LOW','MEDIUM','HIGH'))` |
+| `created_at` | `timestamptz` | NOT NULL |
+| `ended_at` | `timestamptz` | NULL, `CHECK (ended_at IS NULL OR ended_at >= created_at)` |
+
+Index :
+
+- `UNIQUE (antenna_id) WHERE ended_at IS NULL` : garantie d'unicité de l'intervention active ;
+- `(antenna_id, created_at DESC)` : récupération instantanée de la dernière intervention.
+
+L'index partiel et les contraintes `CHECK` ne sont pas générés par Doctrine : ils sont **écrits à la main dans les migrations**.
+
+### Récupération de la dernière intervention, sans N+1
+
+La liste s'exécute en **trois requêtes, quelle que soit la taille de la page**, et **aucune requête n'est faite par antenne** :
+
+1. une requête DQL charge la page d'antennes filtrée ;
+2. une requête de comptage alimente `meta.total` (et donc `meta.total_pages`), rendue rapide par l'index `(city, status)` ;
+3. une requête SQL native récupère la dernière intervention de chacune des antennes de la page :
+
+```sql
+SELECT DISTINCT ON (antenna_id) *
+FROM intervention
+WHERE antenna_id IN (:ids)
+ORDER BY antenna_id, created_at DESC;
+```
+
+---
+
+## 8. Interface de supervision
+
+Page unique (`/`) rendue par **Twig**, stylée avec **Bootstrap 5** (CSS uniquement), qui consomme l'API en **JavaScript avec `fetch` natif**. Conformément à la consigne, le temps consacré à cette partie a été limité à **45 minutes**.
+
+- **Aucune donnée d'antenne n'est rendue côté serveur.** Twig fournit la structure de la page et les URLs de l'API (générées par `path()`, transmises via des attributs `data-*`). Tout le contenu est chargé par `fetch`.
+- **Le JavaScript est servi par AssetMapper**, en modules natifs, sans Node.js ni étape de build. Bootstrap est téléchargé et versionné dans le projet : la page fonctionne sans accès à un CDN.
+- **Bouton « Clôturer »** affiché pour les antennes dont la dernière intervention est active.
+- **Token API :** le technicien colle son token dans un champ dédié ; il est conservé en `sessionStorage` (effacé à la fermeture de l'onglet) et n'est **jamais injecté dans le template**.
+- **Sécurité du rendu :** les données sont insérées avec `textContent` et `createElement`, jamais avec `innerHTML`, pour se prémunir des injections XSS.
+- **Erreurs :** le champ `detail` des réponses Problem Details est affiché dans un bandeau.
+
+La **création** d'intervention n'est pas proposée dans l'interface, ce que le sujet ne demande pas : elle se fait par `curl` ou depuis Swagger UI.
+
+---
+
+## 9. Arbitrages
+
+| Sujet | Décision | Alternative écartée et raison |
+|---|---|---|
+| Framework | Symfony 7.4 LTS, sans API Platform | Laravel : propriétés Eloquent « magiques », moins adaptées au typage strict. API Platform : masque la logique métier |
+| Concurrence | Index unique partiel + verrou pessimiste | Vérification applicative seule : vulnérable à la race condition. Verrou optimiste : impose un retry côté client pour aucun gain |
+| Identifiants | UUID v7 | Entiers auto-incrémentés : ressources énumérables. UUID v4 : non ordonnés, moins efficaces en index |
+| Enums | Enums PHP + `varchar` + `CHECK` | Type `ENUM` PostgreSQL : difficile à faire évoluer, mal géré par Doctrine |
+| Dates | `timestamptz`, en UTC, objets immuables | `timestamp` sans fuseau : source de bugs aux changements d'heure |
+| Clôture | `PATCH /close`, `ended_at` fixé par le serveur | `PATCH` générique avec `ended_at` dans le corps : le client pourrait choisir l'heure de fin |
+| Erreurs | RFC 9457 Problem Details ; 409 pour les conflits d'état | Format maison : non standard |
+| Pagination | `page` / `limit` (max 200) | Pagination par curseur : plus performante sur les pages lointaines, mais moins simple à consommer (voir section 10) |
+| Authentification | Bearer Token opaque, tokens en variable d'environnement | Basic Auth : mot de passe envoyé à chaque requête. JWT : surdimensionné pour une API entre machines |
+| Documentation | OpenAPI générée depuis le code (NelmioApiDocBundle) | Markdown seul ou YAML écrit à la main : dérive inévitable par rapport au code |
+| Tests | PHPUnit sur PostgreSQL réel | SQLite : ne supporte ni `SELECT … FOR UPDATE`, ni `DISTINCT ON`, ni `timestamptz` ; on testerait une autre application |
+| Frontend | Twig + `fetch` natif + Bootstrap via AssetMapper | Tailwind ou Webpack Encore : étape de build inutile pour une page unique |
+| Lancement | Docker Compose, FrankenPHP + PostgreSQL | Nginx + PHP-FPM : un conteneur et une configuration de plus pour le même résultat |
+
+---
+
+## 10. Limites et pistes d'amélioration
+
+- **Gestion des tokens :** passer d'une liste en variable d'environnement à une table `api_client` stockant des tokens **hachés**, avec expiration, révocation et rattachement à l'identité du technicien (qui permettrait de déduire `technician_identity` de l'authentification).
+- **Pagination par curseur (keyset)** sur `(created_at, id)` : le décompte `total` et les pages lointaines deviennent coûteux à très grande échelle.
+- **Recherche par ville :** le filtre `city` est une égalité stricte ; une recherche insensible à la casse ou partielle demanderait un index adapté (`citext` ou `pg_trgm`).
+- **Historique des interventions** d'une antenne : route `GET /api/antennas/{id}/interventions`, non demandée.
+- **Observabilité :** logs structurés des transitions de statut, métriques et limitation de débit (rate limiting) sur les routes d'écriture.
+- **Interface :** création d'intervention depuis la page et rafraîchissement automatique, hors du budget de 45 minutes.
