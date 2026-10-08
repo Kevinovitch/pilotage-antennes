@@ -1,4 +1,4 @@
-.PHONY: start stop test
+.PHONY: start stop test fixtures
 
 # APP_ENV=test overrides the container's APP_ENV=dev; --env=test keeps
 # every console command, starting with database:drop, off the dev database
@@ -18,3 +18,7 @@ test:
 	$(TEST_EXEC) php bin/console cache:warmup --env=test
 	$(TEST_EXEC) vendor/bin/phpstan analyse --no-progress
 	$(TEST_EXEC) vendor/bin/php-cs-fixer check --diff --show-progress=none
+
+# --env=dev keeps the purge of doctrine:fixtures:load on the development database
+fixtures:
+	docker compose exec -T app php bin/console doctrine:fixtures:load --no-interaction --env=dev
