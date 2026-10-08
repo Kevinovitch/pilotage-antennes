@@ -54,7 +54,7 @@ Autres commandes :
 
 | Commande | Effet |
 |---|---|
-| `make test` | Crée et migre la base de test, puis lance PHPUnit, PHPStan et PHP-CS-Fixer |
+| `make test` | Recrée et migre la base de test, puis lance PHPUnit, PHPStan et PHP-CS-Fixer |
 | `make stop` | Arrête les conteneurs |
 
 ### Sans Docker
@@ -267,7 +267,15 @@ Cette commande enchaîne :
 
 - **PHPUnit** : tests d'intégration via `WebTestCase`, exécutés contre une **vraie base PostgreSQL** de test (`<base>_test`), dont le schéma est créé **par les migrations**. Les tests vérifient donc aussi la présence de l'index partiel et des contraintes `CHECK`. Chaque test s'exécute dans une transaction annulée à la fin (DAMADoctrineTestBundle). Les données sont créées avec Foundry ; les mêmes factories alimentent les fixtures de démonstration (DoctrineFixturesBundle).
 - **PHPStan** au niveau maximal, avec les extensions Symfony et Doctrine.
-- **PHP-CS-Fixer** en mode vérification.
+- **PHP-CS-Fixer** en mode vérification (règles `@Symfony` et `declare_strict_types`).
+
+La commande s'arrête au premier outil en échec, avec un code de sortie non nul.
+
+**Isolation de la base de test.**
+
+- La base `_test` est supprimée, recréée puis migrée à chaque `make test`. Chaque commande console reçoit à la fois `APP_ENV=test` et `--env=test` : la suppression ne peut pas viser la base de développement, même si le conteneur définit `APP_ENV=dev`.
+- Foundry n'utilise jamais `doctrine:schema:create`. Aucun test n'emploie `#[ResetDatabase]`, et le mode de réinitialisation est fixé à `migrate` au cas où il le serait un jour.
+- `make test` compile le conteneur de test (`cache:warmup`) avant PHPStan : l'analyse ne dépend pas de l'exécution préalable de PHPUnit.
 
 ### Couverture
 
@@ -282,6 +290,7 @@ Cette commande enchaîne :
 | Validation | `422` avec `violations` |
 | Ressource introuvable | `404` |
 | Liste | Filtres `city` et `status`, `last_intervention`, pagination |
+| Fumée | L'application démarre en environnement `test`, sur la base `_test`, dont le schéma vient des migrations |
 
 **Sur la concurrence réelle :** PHPUnit s'exécute dans un seul processus et ne peut pas reproduire deux requêtes réellement simultanées. Plutôt qu'un test fragile, le test « Garantie de la base » prouve que l'invariant tient quel que soit l'ordre d'arrivée des requêtes. La démonstration manuelle de la section 5 montre le comportement de bout en bout.
 
@@ -370,6 +379,8 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Frontend | Twig + `fetch` natif + Bootstrap via AssetMapper | Tailwind ou Webpack Encore : étape de build inutile pour une page unique |
 | Lancement | Docker Compose, FrankenPHP + PostgreSQL | Nginx + PHP-FPM : un conteneur et une configuration de plus pour le même résultat |
 | Protocole en local | HTTP seul sur le port 8080 | HTTPS automatique de Caddy : certificat local à faire approuver par chaque poste ; réservé à un déploiement réel |
+| Version de PHPUnit | PHPUnit 12.5 | PHPUnit 13 : Foundry 2.14 n'est déclaré compatible que jusqu'à 13.1, qui n'est plus maintenue. La 12.5 est la dernière version supportée à la fois par Foundry et par DAMADoctrineTestBundle |
+| Typage strict | `declare(strict_types=1)` imposé par PHP-CS-Fixer sur tout le code du projet, sauf `config/bundles.php`, `importmap.php` et `config/reference.php` | Les ajouter à la main dans ces trois fichiers : Flex, AssetMapper et Symfony les réécrivent, la directive serait perdue et n'y aurait aucun effet |
 | Version de FrankenPHP | Image figée en `dunglas/frankenphp:1.12-php8.4` | FrankenPHP 1.13 : embarque Mercure 1.0, incompatible avec le Caddyfile actuel du modèle symfony-docker (le conteneur ne démarre pas) |
 
 ---
