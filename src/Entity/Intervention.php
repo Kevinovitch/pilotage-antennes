@@ -58,6 +58,8 @@ final class Intervention
         $this->technicianIdentity = $technicianIdentity;
         $this->priority = $priority;
         $this->createdAt = $createdAt;
+        // Creation is only allowed without an active intervention, so the antenna always goes down here
+        $antenna->markDown();
     }
 
     public function getId(): Uuid
@@ -102,5 +104,7 @@ final class Intervention
         }
 
         $this->endedAt = $endedAt;
+        // Only the active intervention can be closed, so the antenna always comes back up here
+        $this->antenna->markUp();
     }
 }
