@@ -380,7 +380,7 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Lancement | Docker Compose, FrankenPHP + PostgreSQL | Nginx + PHP-FPM : un conteneur et une configuration de plus pour le même résultat |
 | Protocole en local | HTTP seul sur le port 8080 | HTTPS automatique de Caddy : certificat local à faire approuver par chaque poste ; réservé à un déploiement réel |
 | Version de PHPUnit | PHPUnit 12.5 | PHPUnit 13 : Foundry 2.14 n'est déclaré compatible que jusqu'à 13.1, qui n'est plus maintenue. La 12.5 est la dernière version supportée à la fois par Foundry et par DAMADoctrineTestBundle |
-| Typage strict | `declare(strict_types=1)` imposé par PHP-CS-Fixer sur tout le code du projet, sauf `config/bundles.php`, `importmap.php` et `config/reference.php` | Les ajouter à la main dans ces trois fichiers : Flex, AssetMapper et Symfony les réécrivent, la directive serait perdue et n'y aurait aucun effet |
+| Typage strict | `declare(strict_types=1)` imposé par PHP-CS-Fixer sur tout le code du projet, lanceurs `bin/console` et `bin/phpunit` compris, sauf `config/bundles.php`, `importmap.php` et `config/reference.php` | Les ajouter à la main dans ces trois fichiers : Flex, AssetMapper et Symfony les réécrivent, la directive serait perdue et n'y aurait aucun effet. Exclure aussi les lanceurs : ils ne changent qu'avec un `recipes:update` relu, et la vérification signale toute directive perdue à cette occasion |
 | Version de FrankenPHP | Image figée en `dunglas/frankenphp:1.12-php8.4` | FrankenPHP 1.13 : embarque Mercure 1.0, incompatible avec le Caddyfile actuel du modèle symfony-docker (le conteneur ne démarre pas) |
 
 ---

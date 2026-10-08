@@ -11,6 +11,11 @@ $finder = (new PhpCsFixer\Finder())
         'config/reference.php',
         'importmap.php',
     ])
+    // Launchers without a .php extension, changed only by a reviewed recipes:update
+    ->append([
+        __DIR__.'/bin/console',
+        __DIR__.'/bin/phpunit',
+    ])
 ;
 
 return (new PhpCsFixer\Config())
