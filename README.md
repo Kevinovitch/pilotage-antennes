@@ -169,13 +169,40 @@ Toutes les erreurs suivent la RFC 9457 (*Problem Details*, `Content-Type: applic
 }
 ```
 
-| Code | Cas |
-|---|---|
-| `400` | JSON malformé |
-| `401` | Token absent ou invalide |
-| `404` | Antenne ou intervention introuvable |
-| `409` | Intervention active déjà existante sur l'antenne, ou intervention déjà clôturée |
-| `422` | Données invalides, avec le détail champ par champ dans `violations` |
+Le corps contient toujours exactement ces quatre champs, plus `violations` pour le 422, **quel que soit l'environnement** : ni `class`, ni `trace`, ni message interne, même avec `APP_DEBUG=1`. Les informations de débogage restent dans les journaux et le profileur.
+
+| Code | `type` (préfixe `https://api.example/errors/`) | `title` | Cas |
+|---|---|---|---|
+| `400` | `bad-request` | `Bad Request` | JSON malformé |
+| `401` | `unauthorized` | `Unauthorized` | Token absent ou invalide |
+| `404` | `not-found` | `Not Found` | Route inconnue, antenne ou intervention introuvable, identifiant qui n'est pas un UUID |
+| `405` | `method-not-allowed` | `Method Not Allowed` | Méthode non prise en charge par la route (en-tête `Allow` conservé) |
+| `409` | `active-intervention-exists` | `Active intervention already exists` | Intervention active déjà existante sur l'antenne |
+| `409` | `intervention-already-closed` | `Intervention already closed` | Intervention déjà clôturée |
+| `422` | `validation-failed` | `Validation Failed` | Données invalides, avec le détail champ par champ dans `violations` |
+| `500` | `internal-server-error` | `Internal Server Error` | Erreur inattendue |
+
+**Le champ `detail`.**
+
+- Pour les deux erreurs 409, il donne le message métier, avec les identifiants concernés.
+- Pour le 422, il reprend les violations sous la forme `champ: message`, une par ligne.
+- Dans tous les autres cas, il vaut le texte du statut (`Not Found`, `Internal Server Error`…). Les messages des exceptions techniques peuvent contenir des noms de classes, des URL ou des détails de base de données : ils ne sortent jamais de l'API.
+
+Exemple de 422 :
+
+```json
+{
+  "type": "https://api.example/errors/validation-failed",
+  "title": "Validation Failed",
+  "status": 422,
+  "detail": "description: This value should not be blank.",
+  "violations": [
+    { "propertyPath": "description", "title": "This value should not be blank.", "template": "This value should not be blank.", "parameters": { "{{ value }}": "\"\"" }, "type": "urn:uuid:c1051bb4-d103-4f74-8988-acbcafc7fdc3" }
+  ]
+}
+```
+
+Les erreurs hors de `/api` gardent le rendu standard de Symfony.
 
 **Pourquoi 409 et non 422 pour la double intervention :** le payload est valide, c'est l'**état actuel de la ressource** qui empêche l'opération. C'est la définition même de 409 Conflict.
 
@@ -390,6 +417,8 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Bascule du statut | Dans l'entité `Intervention` : le constructeur passe l'antenne à `DOWN`, `close()` la repasse à `UP`. C'est toujours correct, puisque la création n'est autorisée que sans intervention active et que seule l'intervention active peut être clôturée | Bascule dans le service ou dans les factories : la règle serait écrite à plusieurs endroits, et un chemin d'écriture pourrait l'oublier |
 | Clôture | `PATCH /close`, `ended_at` fixé par le serveur | `PATCH` générique avec `ended_at` dans le corps : le client pourrait choisir l'heure de fin |
 | Erreurs | RFC 9457 Problem Details ; 409 pour les conflits d'état | Format maison : non standard |
+| Rendu des erreurs | Écouteur `kernel.exception` limité à `/api`, à la priorité **-1** : après l'écouteur d'exceptions du pare-feu Security (1) et la journalisation de Symfony (0), qui voient toujours l'exception, et avant le rendu par défaut (-128). Il délègue le corps au `ProblemNormalizer` du Serializer (violations comprises) et ne remplace que le `type`. Corps identique en dev et en prod (`debug: false` imposé) | Priorité positive : fournir une réponse arrête la propagation, les 500 ne seraient plus journalisés et Security ne verrait plus ses exceptions. JSON écrit à la main : on réécrirait ce que Symfony fournit déjà. Corps dépendant de `APP_DEBUG` : les tests (en debug) ne verraient pas ce que reçoit la prod |
+| Codes des erreurs métier | Les exceptions métier ne connaissent pas HTTP : leur 409, leur `type` et leur `title` sont attribués par l'écouteur. `framework.exceptions` les journalise au niveau `info` | Attribut `#[WithHttpStatus]` sur l'exception : le domaine dépendrait de HttpKernel. Sans niveau de journal dédié, chaque 409 serait journalisé en `CRITICAL` comme une exception non gérée |
 | Pagination | `page` / `limit` (max 200) | Pagination par curseur : plus performante sur les pages lointaines, mais moins simple à consommer (voir section 10) |
 | Authentification | Bearer Token opaque, tokens en variable d'environnement | Basic Auth : mot de passe envoyé à chaque requête. JWT : surdimensionné pour une API entre machines |
 | Documentation | OpenAPI générée depuis le code (NelmioApiDocBundle) | Markdown seul ou YAML écrit à la main : dérive inévitable par rapport au code |
@@ -409,6 +438,6 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 - **Pagination par curseur (keyset)** sur `(created_at, id)` : le décompte `total` et les pages lointaines deviennent coûteux à très grande échelle.
 - **Recherche par ville :** le filtre `city` est une égalité stricte ; une recherche insensible à la casse ou partielle demanderait un index adapté (`citext` ou `pg_trgm`).
 - **Historique des interventions** d'une antenne : route `GET /api/antennas/{id}/interventions`, non demandée.
-- **Observabilité :** logs structurés des transitions de statut, métriques et limitation de débit (rate limiting) sur les routes d'écriture.
+- **Observabilité :** Monolog avec des logs JSON et des traces complètes (l'enregistreur par défaut de Symfony n'écrit que la classe, le message, le fichier et la ligne de l'exception), logs structurés des transitions de statut, métriques et limitation de débit (rate limiting) sur les routes d'écriture.
 - **Interface :** création d'intervention depuis la page et rafraîchissement automatique, hors du budget de 45 minutes.
 - **FrankenPHP 1.13 :** passer à cette version dès que le modèle symfony-docker sera compatible avec Mercure 1.0.
