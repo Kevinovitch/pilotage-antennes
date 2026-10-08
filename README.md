@@ -44,6 +44,8 @@ make fixtures   # charge des antennes et interventions de démonstration
 
 Les migrations sont exécutées automatiquement au démarrage du conteneur `app`.
 
+**Données de démonstration.** `make fixtures` charge 300 antennes réparties sur 10 villes, nommées sur le modèle `LYO-PART-0042`. Environ une sur six est `DOWN`, avec exactement une intervention active. Les autres sont `UP`, sans intervention ou avec un historique d'interventions clôturées, et la moitié des antennes ont plusieurs interventions. Le jeu est **identique à chaque chargement et sur chaque poste** : la graine Faker est fixée (`FOUNDRY_FAKER_SEED` dans `.env`), et les dates sont prises dans des plages passées fixes (antennes créées entre 2023 et 2025, interventions en 2026). Seuls les UUID changent, puisqu'ils contiennent l'heure de génération.
+
 | URL | Contenu |
 |---|---|
 | http://localhost:8080 | Interface de supervision |
@@ -54,6 +56,7 @@ Autres commandes :
 
 | Commande | Effet |
 |---|---|
+| `make fixtures` | Vide la base de développement et recharge les données de démonstration |
 | `make test` | Recrée et migre la base de test, puis lance PHPUnit, PHPStan et PHP-CS-Fixer |
 | `make stop` | Arrête les conteneurs |
 
@@ -381,6 +384,9 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Index de la dernière intervention | `(antenna_id, created_at)` géré par Doctrine, parcouru à l'envers par la requête | Index `(antenna_id, created_at DESC)` : Doctrine ne sait pas déclarer le sens `DESC`, il faudrait l'écrire à la main, et le mapping ne décrirait plus la base réelle |
 | Index partiel | Déclaré dans le mapping (`where`) | Filtre de schéma : Doctrine ignorerait l'index au lieu de le connaître |
 | Immuabilité des entités | Aucun setter ; `readonly` sur les chaînes, les enums et la relation, pas sur l'`id` ni sur `created_at` | `readonly` partout : Doctrine compare une propriété `readonly` à l'identique (`!==`) et refuse de réhydrater un objet égal mais distinct (`Uuid`, `DateTimeImmutable`), ce qui casse le chargement paresseux et `refresh()` |
+| Factories et fixtures | Foundry et DoctrineFixturesBundle, dans `src/Factory` et `src/DataFixtures`. Ces dossiers sont exclus du chargement automatique des services, et les fixtures ne sont déclarées qu'en `dev` et en `test` : le conteneur de production ne charge jamais ces classes, qui dépendent de paquets absents d'un `composer install --no-dev` | Dans `tests/` : les fixtures du code applicatif dépendraient de l'espace de noms des tests, que l'image de production n'embarque pas |
+| Construction des données de test | Les factories passent par le constructeur et par `close()`. `endedAt` est un attribut « extra » de Foundry, transmis à `close()` | Forcer les propriétés par réflexion (`alwaysForce`) : on pourrait fabriquer un état que l'application refuse, comme une antenne `DOWN` sans intervention active |
+| Données de démonstration | Graine Faker fixe et dates passées fixes : jeu reproductible. Toute intervention créée ensuite par l'API sera toujours la plus récente de son antenne | Dates relatives à « maintenant » : le jeu changerait à chaque chargement, et une date tirée dans le futur ferait échouer la clôture (`CHECK (ended_at >= created_at)`) |
 | Bascule du statut | Dans l'entité `Intervention` : le constructeur passe l'antenne à `DOWN`, `close()` la repasse à `UP`. C'est toujours correct, puisque la création n'est autorisée que sans intervention active et que seule l'intervention active peut être clôturée | Bascule dans le service ou dans les factories : la règle serait écrite à plusieurs endroits, et un chemin d'écriture pourrait l'oublier |
 | Clôture | `PATCH /close`, `ended_at` fixé par le serveur | `PATCH` générique avec `ended_at` dans le corps : le client pourrait choisir l'heure de fin |
 | Erreurs | RFC 9457 Problem Details ; 409 pour les conflits d'état | Format maison : non standard |
