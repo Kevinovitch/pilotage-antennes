@@ -325,9 +325,15 @@ Index : `(city, status)`.
 Index :
 
 - `UNIQUE (antenna_id) WHERE ended_at IS NULL` : garantie d'unicité de l'intervention active ;
-- `(antenna_id, created_at DESC)` : récupération instantanée de la dernière intervention.
+- `(antenna_id, created_at)` : récupération de la dernière intervention. Il sert aussi la clé étrangère, d'où l'absence d'un index séparé sur `antenna_id`.
 
-L'index partiel et les contraintes `CHECK` ne sont pas générés par Doctrine : ils sont **écrits à la main dans les migrations**.
+### Ce que Doctrine gère, et ce qui est écrit à la main
+
+- **Les contraintes `CHECK`** ne sont pas générées par Doctrine : elles sont **écrites à la main dans la migration**, jamais via `columnDefinition` dans le mapping. Doctrine ne lit pas les `CHECK` existantes, donc `doctrine:migrations:diff` ne cherche pas à les supprimer.
+- **L'index unique partiel** est déclaré dans le mapping de `Intervention`, avec l'option `where`. Doctrine le connaît, le génère, et un futur `doctrine:migrations:diff` ne le supprime pas. La condition est écrite `(ended_at IS NULL)`, **avec des parenthèses** : c'est la forme normalisée que PostgreSQL renvoie (`pg_get_expr`), et DBAL compare les deux chaînes à l'identique. Sans les parenthèses, chaque diff proposerait de supprimer puis de recréer l'index. Un filtre de schéma (`schema_filter`) a été écarté : il aurait caché l'index à Doctrine au lieu de le décrire.
+- **L'index de la clé étrangère** que Doctrine ajoute d'office sur `antenna_id` a été retiré de la migration : PostgreSQL ne l'exige pas, et l'index `(antenna_id, created_at)` le couvre déjà. Le diff reste vide, car DBAL ajoute ce même index implicite au schéma lu depuis la base.
+
+`doctrine:schema:validate` et `doctrine:migrations:diff` confirment que le mapping et la base sont synchronisés.
 
 ### Récupération de la dernière intervention, sans N+1
 
@@ -341,8 +347,10 @@ La liste s'exécute en **trois requêtes, quelle que soit la taille de la page**
 SELECT DISTINCT ON (antenna_id) *
 FROM intervention
 WHERE antenna_id IN (:ids)
-ORDER BY antenna_id, created_at DESC;
+ORDER BY antenna_id DESC, created_at DESC;
 ```
+
+Les deux colonnes sont triées dans le même sens : PostgreSQL parcourt alors l'index `(antenna_id, created_at)` à l'envers (*Index Scan Backward*), sans étape de tri. Avec `ORDER BY antenna_id, created_at DESC`, il lui faudrait un tri supplémentaire. Le résultat est le même : `DISTINCT ON` garde l'intervention la plus récente de chaque antenne, et l'ordre des antennes entre elles n'a pas d'importance puisque l'assemblage se fait en PHP.
 
 ---
 
@@ -370,6 +378,9 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Identifiants | UUID v7 | Entiers auto-incrémentés : ressources énumérables. UUID v4 : non ordonnés, moins efficaces en index |
 | Enums | Enums PHP + `varchar` + `CHECK` | Type `ENUM` PostgreSQL : difficile à faire évoluer, mal géré par Doctrine |
 | Dates | `timestamptz`, en UTC, objets immuables | `timestamp` sans fuseau : source de bugs aux changements d'heure |
+| Index de la dernière intervention | `(antenna_id, created_at)` géré par Doctrine, parcouru à l'envers par la requête | Index `(antenna_id, created_at DESC)` : Doctrine ne sait pas déclarer le sens `DESC`, il faudrait l'écrire à la main, et le mapping ne décrirait plus la base réelle |
+| Index partiel | Déclaré dans le mapping (`where`) | Filtre de schéma : Doctrine ignorerait l'index au lieu de le connaître |
+| Immuabilité des entités | Aucun setter ; `readonly` sur les chaînes, les enums et la relation, pas sur l'`id` ni sur `created_at` | `readonly` partout : Doctrine compare une propriété `readonly` à l'identique (`!==`) et refuse de réhydrater un objet égal mais distinct (`Uuid`, `DateTimeImmutable`), ce qui casse le chargement paresseux et `refresh()` |
 | Clôture | `PATCH /close`, `ended_at` fixé par le serveur | `PATCH` générique avec `ended_at` dans le corps : le client pourrait choisir l'heure de fin |
 | Erreurs | RFC 9457 Problem Details ; 409 pour les conflits d'état | Format maison : non standard |
 | Pagination | `page` / `limit` (max 200) | Pagination par curseur : plus performante sur les pages lointaines, mais moins simple à consommer (voir section 10) |
