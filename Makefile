@@ -1,7 +1,20 @@
-.PHONY: start stop
+.PHONY: start stop test
+
+# APP_ENV=test overrides the container's APP_ENV=dev; --env=test keeps
+# every console command, starting with database:drop, off the dev database
+TEST_EXEC = docker compose exec -T -e APP_ENV=test app
 
 start:
 	docker compose up -d --wait
 
 stop:
 	docker compose down
+
+test:
+	$(TEST_EXEC) php bin/console doctrine:database:drop --force --if-exists --env=test
+	$(TEST_EXEC) php bin/console doctrine:database:create --env=test
+	$(TEST_EXEC) php bin/console doctrine:migrations:migrate --no-interaction --allow-no-migration --env=test
+	$(TEST_EXEC) php bin/phpunit
+	$(TEST_EXEC) php bin/console cache:warmup --env=test
+	$(TEST_EXEC) vendor/bin/phpstan analyse --no-progress
+	$(TEST_EXEC) vendor/bin/php-cs-fixer check --diff --show-progress=none
