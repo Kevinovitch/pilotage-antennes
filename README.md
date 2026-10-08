@@ -369,6 +369,8 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Tests | PHPUnit sur PostgreSQL réel | SQLite : ne supporte ni `SELECT … FOR UPDATE`, ni `DISTINCT ON`, ni `timestamptz` ; on testerait une autre application |
 | Frontend | Twig + `fetch` natif + Bootstrap via AssetMapper | Tailwind ou Webpack Encore : étape de build inutile pour une page unique |
 | Lancement | Docker Compose, FrankenPHP + PostgreSQL | Nginx + PHP-FPM : un conteneur et une configuration de plus pour le même résultat |
+| Protocole en local | HTTP seul sur le port 8080 | HTTPS automatique de Caddy : certificat local à faire approuver par chaque poste ; réservé à un déploiement réel |
+| Version de FrankenPHP | Image figée en `dunglas/frankenphp:1.12-php8.4` | FrankenPHP 1.13 : embarque Mercure 1.0, incompatible avec le Caddyfile actuel du modèle symfony-docker (le conteneur ne démarre pas) |
 
 ---
 
@@ -380,3 +382,4 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 - **Historique des interventions** d'une antenne : route `GET /api/antennas/{id}/interventions`, non demandée.
 - **Observabilité :** logs structurés des transitions de statut, métriques et limitation de débit (rate limiting) sur les routes d'écriture.
 - **Interface :** création d'intervention depuis la page et rafraîchissement automatique, hors du budget de 45 minutes.
+- **FrankenPHP 1.13 :** passer à cette version dès que le modèle symfony-docker sera compatible avec Mercure 1.0.
