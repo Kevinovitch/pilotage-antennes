@@ -8,6 +8,14 @@ framework:
     #esi: true
     #fragments: true
 
+    # Expected business outcomes (rendered as 409), not incidents: the error logger, which runs
+    # before ApiExceptionListener, would otherwise log them as CRITICAL uncaught exceptions
+    exceptions:
+        App\Exception\ActiveInterventionExistsException:
+            log_level: info
+        App\Exception\InterventionAlreadyClosedException:
+            log_level: info
+
 when@test:
     framework:
         test: true
