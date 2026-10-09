@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\InterventionPriority;
+use App\Exception\InterventionAlreadyClosedException;
 use App\Repository\InterventionRepository;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -98,10 +99,13 @@ final class Intervention
         return $this->endedAt;
     }
 
+    /**
+     * @throws InterventionAlreadyClosedException
+     */
     public function close(\DateTimeImmutable $endedAt): void
     {
         if (null !== $this->endedAt) {
-            throw new \LogicException(\sprintf('Intervention %s is already closed.', $this->id));
+            throw new InterventionAlreadyClosedException($this->id);
         }
 
         $this->endedAt = $endedAt;
