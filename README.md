@@ -29,10 +29,10 @@ API REST de production permettant aux techniciens de piloter le statut des anten
 
 **Unicité de l'intervention active (gestion de la concurrence).** L'invariant est garanti à deux niveaux.
 
-- **Verrou pessimiste.** La création et la clôture s'exécutent dans une **transaction** qui commence par verrouiller la ligne de l'antenne (`SELECT … FOR UPDATE`). Les opérations concurrentes sur une même antenne passent ainsi une par une, sans bloquer les autres antennes. La vérification « l'antenne a-t-elle déjà une intervention active ? » s'exécute une fois le verrou obtenu : en `READ COMMITTED`, elle voit donc ce que la requête précédente vient de valider. L'insertion et le passage à `DOWN` suivent, dans la même transaction, ce qui préserve la cohérence entre les interventions et le statut `UP`/`DOWN`.
+- **Verrou pessimiste.** La création et la clôture s'exécutent dans une **transaction** qui commence par verrouiller la ligne de l'antenne (`SELECT … FOR UPDATE`). Les opérations concurrentes sur une même antenne passent ainsi une par une, sans bloquer les autres antennes. La vérification « l'antenne a-t-elle déjà une intervention active ? » s'exécute une fois le verrou obtenu : en `READ COMMITTED`, elle voit donc ce que la requête précédente vient de valider. L'insertion et le passage à `DOWN` suivent, dans la même transaction, ce qui préserve la cohérence entre les interventions et le statut `UP`/`DOWN`. La clôture prend le même verrou, puis relit l'intervention : une clôture concurrente déjà validée est vue, et la seconde reçoit un `409` sans écraser la date de fin.
 - **Index unique partiel PostgreSQL** sur `intervention(antenna_id) WHERE ended_at IS NULL`. Il rend l'invariant inviolable au niveau de la base, quel que soit le chemin d'écriture (requêtes concurrentes, script SQL, futur bug applicatif).
 
-Toute tentative de doublon est restituée en **409 Conflict** explicite : par la vérification dans le cas normal, ou par la violation de l'index, convertie en 409, si une écriture a contourné le verrou. Mesuré : 25 créations simultanées sur une même antenne, répétées sur 5 antennes, donnent chaque fois exactement un `201` et 24 `409`, avec une seule intervention active en base (section 6).
+Toute tentative de doublon est restituée en **409 Conflict** explicite : par la vérification dans le cas normal, ou par la violation de l'index, convertie en 409, si une écriture a contourné le verrou. Mesuré : 25 créations simultanées sur une même antenne, répétées sur 5 antennes, donnent chaque fois exactement un `201` et 24 `409`, avec une seule intervention active en base. 25 clôtures simultanées d'une même intervention donnent un `200` et 24 `409`, et 2 000 créations et clôtures mêlées sur 5 antennes ne laissent aucune antenne incohérente, sans aucun interblocage (section 6).
 
 ---
 
@@ -205,7 +205,30 @@ Aucun en-tête `Location` n'est renvoyé : l'énoncé ne prévoit pas de route d
 
 ### Clôture d'une intervention
 
-Pas de corps de requête : **c'est le serveur qui fixe `ended_at`**, le client ne peut pas choisir l'heure de fin. Réponse **200** avec l'intervention clôturée. L'antenne repasse à `UP` dans la même transaction.
+Pas de corps de requête : **c'est le serveur qui fixe `ended_at`**, le client ne peut pas choisir l'heure de fin. Réponse **200** avec l'intervention clôturée. L'antenne repasse à `UP` dans la même transaction. `ended_at` vient de la même horloge injectée que `created_at`.
+
+**Tout corps non vide est refusé en `400`**, y compris `{}` ou un corps fait d'espaces, avant toute requête SQL : un `ended_at` envoyé par le client n'est jamais ignoré en silence, le client ne peut pas croire que sa valeur a été retenue. Le bouton « Clôturer » de l'interface (section 8) ne doit donc envoyer aucun corps.
+
+**Erreurs possibles, dans l'ordre où elles sont vérifiées :**
+
+| Étape | Code | Cas |
+|---|---|---|
+| Routage | `404` `not-found` | Identifiant qui n'est pas un UUID. Rejeté par l'exigence de la route, **avant l'authentification** et sans aucune requête SQL |
+| Authentification | `401` | Token absent ou invalide |
+| Corps | `400` | Corps non vide |
+| Intervention | `404` `intervention-not-found` | Aucune intervention avec cet identifiant |
+| État | `409` `intervention-already-closed` | Intervention déjà clôturée ; rien n'est modifié |
+
+**Requêtes exécutées**, dans une transaction (`wrapInTransaction()`) :
+
+1. `SELECT … FROM intervention WHERE id = ?` : `404` si elle n'existe pas. Cette lecture sert seulement à trouver l'antenne.
+2. `SELECT … FROM antenna WHERE id = ? FOR UPDATE` (`refresh()` avec verrou pessimiste) : **le même verrou que la création**. Les clôtures et les créations concurrentes sur une même antenne attendent ici, une par une.
+3. `SELECT … FROM intervention WHERE id = ?` (`refresh()`) : l'intervention est **relue une fois le verrou obtenu**.
+4. `close()` lève `InterventionAlreadyClosedException` si `ended_at` est déjà renseigné. Sinon, `UPDATE antenna SET status = 'UP'`, `UPDATE intervention SET ended_at = …`, puis `COMMIT`.
+
+**Pourquoi lire l'intervention avant le verrou est sans danger.** Seule l'antenne est verrouillée, et l'intervention n'indique laquelle qu'une fois lue. Cette première lecture ne sert qu'à cela, et **l'antenne d'une intervention ne change jamais** (relation `readonly`, aucune route ne la modifie) : la lecture sans verrou donne donc toujours la bonne antenne. Seul l'**état** de l'intervention peut être périmé, si une autre requête la clôture entre-temps. D'où la relecture de l'étape 3 : en `READ COMMITTED`, elle voit le `ended_at` validé par le détenteur précédent du verrou. Un simple `find()` ne suffirait pas : il renvoie l'objet déjà chargé dans le gestionnaire d'entités sans relire la base. Sans cette relecture, la seconde clôture répond `200` et écrase la date de fin (contre-épreuve, section 6).
+
+**Pas d'interblocage entre création et clôture.** Les deux opérations verrouillent d'abord la ligne de l'antenne. La seule autre ligne verrouillée est celle de l'intervention, par l'`UPDATE` de la clôture, qui tient déjà le verrou de l'antenne ; cet `UPDATE` ne touche pas la clé étrangère et ne pose donc aucun verrou sur l'antenne. Les verrous sont toujours pris dans le même ordre, antenne puis intervention : aucun cycle d'attente n'est possible.
 
 ### Format des erreurs
 
@@ -224,10 +247,11 @@ Le corps contient toujours exactement ces quatre champs, plus `violations` pour 
 
 | Code | `type` (préfixe `https://api.example/errors/`) | `title` | Cas |
 |---|---|---|---|
-| `400` | `bad-request` | `Bad Request` | JSON malformé, corps vide |
+| `400` | `bad-request` | `Bad Request` | JSON malformé ou corps vide à la création, corps envoyé à la clôture |
 | `401` | `unauthorized` | `Unauthorized` | Token absent ou invalide |
-| `404` | `not-found` | `Not Found` | Route inconnue, intervention introuvable, identifiant qui n'est pas un UUID |
+| `404` | `not-found` | `Not Found` | Route inconnue, identifiant qui n'est pas un UUID |
 | `404` | `antenna-not-found` | `Antenna not found` | Antenne inexistante (erreur métier, levée par le service) |
+| `404` | `intervention-not-found` | `Intervention not found` | Intervention inexistante (erreur métier, levée par le service) |
 | `405` | `method-not-allowed` | `Method Not Allowed` | Méthode non prise en charge par la route (en-tête `Allow` conservé) |
 | `409` | `active-intervention-exists` | `Active intervention already exists` | Intervention active déjà existante sur l'antenne |
 | `409` | `intervention-already-closed` | `Intervention already closed` | Intervention déjà clôturée |
@@ -237,7 +261,7 @@ Le corps contient toujours exactement ces quatre champs, plus `violations` pour 
 
 **Le champ `detail`.**
 
-- Pour les erreurs métier (`antenna-not-found` et les deux 409), il donne le message métier, avec les identifiants concernés. Seul un 409 issu de la violation de l'index ne nomme pas l'intervention active, inconnue après l'annulation de la transaction.
+- Pour les erreurs métier (`antenna-not-found`, `intervention-not-found` et les deux 409), il donne le message métier, avec les identifiants concernés. Seul un 409 issu de la violation de l'index ne nomme pas l'intervention active, inconnue après l'annulation de la transaction.
 - Pour le 422, il reprend les violations sous la forme `champ: message`, une par ligne.
 - Dans tous les autres cas, il vaut le texte du statut (`Not Found`, `Internal Server Error`…). Les messages des exceptions techniques peuvent contenir des noms de classes, des URL ou des détails de base de données : ils ne sortent jamais de l'API.
 
@@ -369,8 +393,11 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 | **Création nominale** *(exigé)* | `201`, corps exact contenant l'intervention et son `id`, `created_at` égal à l'heure de l'horloge figée, aucun en-tête `Location`, antenne passée à `DOWN` en base |
 | **Double intervention active** *(exigé)* | `409` Problem Details au corps exact, une seule intervention active en base et aucune nouvelle ligne, statut inchangé |
 | Garantie de la base | Une insertion SQL directe d'une seconde intervention active lève une violation de contrainte unique |
-| Clôture nominale | `200`, `ended_at` renseigné, antenne repassée à `UP` |
-| Double clôture | `409` |
+| Clôture nominale | `200`, corps exact, `ended_at` égal à l'heure de l'horloge figée, en réponse et en base, antenne repassée à `UP` en base |
+| Double clôture | `409` `intervention-already-closed` au corps exact ; la seconde clôture, une heure plus tard, laisse `ended_at` inchangé en base |
+| Cycle complet | Création, clôture, puis nouvelle création sur la même antenne : `201`, `200`, `201`, une seule intervention active, antenne `DOWN` |
+| Corps de la clôture | `400` pour un `ended_at` fourni, `{}` et un corps fait d'espaces ; intervention toujours active, antenne toujours `DOWN` |
+| Clôture refusée | Intervention inexistante : `404` `intervention-not-found` au corps exact. Identifiant qui n'est pas un UUID : `404` générique, même sans token, sans aucune requête SQL. Sans token ou avec un token inconnu : `401` au corps exact, rien de modifié |
 | Authentification | De bout en bout sur la route de création : `401` sans token, avec `Bearer ` vide, avec le schéma `Basic` (`WWW-Authenticate: Bearer`) et avec un token inconnu (`Bearer error="invalid_token"`), au corps exact ; aucun cookie ; le token n'apparaît ni dans le corps ni dans les en-têtes. Un token valide atteint le contrôleur |
 | Gestionnaire de token | Token valide accepté, token inconnu refusé, jamais de token vide accepté même si `API_TOKENS` est vide ou mal formée, token absent du message et de la trace |
 | Règles d'accès | `GET`/`HEAD` publics sous `/api/`, toute autre méthode (y compris `PUT` et `DELETE`, sans route) exige un token ; pare-feu sans état |
@@ -393,6 +420,10 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 - **Contre-épreuve sans le verrou** (retiré temporairement) : toujours un seul `201`, mais 1 puis 4 requêtes sur 25 ont passé la vérification en même temps qu'une autre, et c'est l'index qui les a refusées. Les requêtes se chevauchent donc réellement, et le verrou est bien ce qui les met en file.
 - **Insertion SQL directe**, dans une transaction `psql` laissée ouverte : elle n'échappe pas au verrou. La vérification de la clé étrangère verrouille la ligne de l'antenne (`FOR KEY SHARE`), ce qui est incompatible avec `FOR UPDATE` : la requête de l'API attend le `COMMIT`, puis sa vérification voit la ligne et renvoie le `409` avec son identifiant.
 - **Réouverture d'une intervention close** par un `UPDATE … SET ended_at = NULL`, laissé ouvert dans `psql` : cette écriture ne touche pas la clé étrangère et ne verrouille pas l'antenne. La requête de l'API passe la vérification, attend sur l'index jusqu'au `COMMIT` (4,9 s), puis reçoit le `409` issu de la violation de l'index. Les 50 requêtes suivantes, sur les workers, aboutissent normalement (`201` et `200`), sans aucune erreur dans les journaux.
+- **Clôture concurrente tenue ouverte dans `psql`** : `BEGIN`, `SELECT … FOR UPDATE` sur l'antenne, `ended_at` fixé à 10:00:00 et antenne à `UP`, puis `COMMIT` cinq secondes plus tard. Le `PATCH`, lancé pendant ce temps, attend 4,2 s sur le verrou, puis reçoit le `409` `intervention-already-closed` juste après le `COMMIT` ; `ended_at` vaut toujours 10:00:00.
+- **Contre-épreuve sans la relecture** (`refresh()` de l'intervention retiré temporairement) : même attente, puis un `200`, et `ended_at` est **écrasé** par l'heure du `PATCH`. L'intervention lue avant le verrou était périmée ; la relecture est bien ce qui protège la date de fin.
+- **25 clôtures simultanées** d'une même intervention, répétées 3 fois : chaque fois un `200` et 24 `409` `intervention-already-closed`, et le `ended_at` en base est celui de la réponse `200`.
+- **Créations et clôtures mêlées** : 50 processus lancent 2 000 requêtes au hasard sur 5 antennes (2 `DOWN`, 3 `UP` au départ), chaque clôture visant la dernière intervention connue, parfois déjà clôturée. Résultat : 158 `201`, 156 `200` et 1 686 `409`. Ensuite, sur toute la table, aucune antenne `UP` n'a d'intervention active et aucune antenne `DOWN` n'en est dépourvue. Aucune ligne `deadlock detected` ni aucune autre erreur dans le journal PostgreSQL : tous les `409` viennent des vérifications sous verrou, aucun de l'index.
 
 ---
 
@@ -520,8 +551,8 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Violation de l'index | Convertie en `409` seulement si elle vient de `uniq_active_intervention_per_antenna` | Toute `UniqueConstraintViolationException` en `409` : une autre contrainte d'unicité serait masquée en conflit métier |
 | Validation du corps | DTO et `#[MapRequestPayload(acceptFormat: 'json')]` ; argument facultatif pour qu'un corps vide donne `400` ; `priority` validé comme chaîne puis converti ; `NotBlank` appliqué après suppression des espaces, valeurs enregistrées telles qu'envoyées | Formulaires acceptés : second format d'entrée non documenté. Corps vide laissé à Symfony : `422` sans `violations`. Enum désérialisé directement : message trompeur contenant le nom de la classe PHP |
 | Noms des champs | Convertisseur `camel_case_to_snake_case` du Serializer, global : snake_case dans l'API, camelCase en PHP, y compris dans les chemins des violations | `#[SerializedName]` sur chaque propriété : les erreurs de type garderaient le nom PHP (`technicianIdentity`) |
-| Identifiant d'antenne | Exigence `Requirement::UUID` sur la route : `404` du routage, avant l'authentification et sans requête SQL | Laisser le résolveur d'UUID rejeter l'identifiant : l'URL malformée passerait le pare-feu, et une requête sans token recevrait `401` au lieu de `404` |
-| Heure de création | `ClockInterface` (symfony/clock) injectée, figée par `mockTime()` dans les tests | `new DateTimeImmutable()` dans le service : tests non déterministes |
+| Identifiants dans l'URL | Exigence `Requirement::UUID` sur les routes de création et de clôture : `404` du routage, avant l'authentification et sans requête SQL | Laisser le résolveur d'UUID rejeter l'identifiant : l'URL malformée passerait le pare-feu, et une requête sans token recevrait `401` au lieu de `404` |
+| Heures de création et de clôture | `ClockInterface` (symfony/clock) injectée, figée par `mockTime()` dans les tests | `new DateTimeImmutable()` dans le service : tests non déterministes |
 | DTO | Exclus de l'enregistrement automatique des services | Laissés dans `App\` : Symfony tente de les construire comme services et échoue sur leurs arguments `string` |
 | Index partiel | Déclaré dans le mapping (`where`) | Filtre de schéma : Doctrine ignorerait l'index au lieu de le connaître |
 | Immuabilité des entités | Aucun setter ; `readonly` sur les chaînes, les enums et la relation, pas sur l'`id` ni sur `created_at` | `readonly` partout : Doctrine compare une propriété `readonly` à l'identique (`!==`) et refuse de réhydrater un objet égal mais distinct (`Uuid`, `DateTimeImmutable`), ce qui casse le chargement paresseux et `refresh()` |
@@ -530,6 +561,8 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Données de démonstration | Graine Faker fixe et dates passées fixes : jeu reproductible. Toute intervention créée ensuite par l'API sera toujours la plus récente de son antenne | Dates relatives à « maintenant » : le jeu changerait à chaque chargement, et une date tirée dans le futur ferait échouer la clôture (`CHECK (ended_at >= created_at)`) |
 | Bascule du statut | Dans l'entité `Intervention` : le constructeur passe l'antenne à `DOWN`, `close()` la repasse à `UP`. C'est toujours correct, puisque la création n'est autorisée que sans intervention active et que seule l'intervention active peut être clôturée | Bascule dans le service ou dans les factories : la règle serait écrite à plusieurs endroits, et un chemin d'écriture pourrait l'oublier |
 | Clôture | `PATCH /close`, `ended_at` fixé par le serveur | `PATCH` générique avec `ended_at` dans le corps : le client pourrait choisir l'heure de fin |
+| Corps envoyé à la clôture | Tout corps non vide refusé en `400`, `{}` compris | Corps ignoré : un client qui envoie `ended_at` croirait sa valeur retenue. `422` : il n'y a aucun champ à valider, la requête est mal formée en elle-même |
+| Transaction de la clôture | Lecture de l'intervention, verrou sur son antenne, puis relecture de l'intervention avant `close()`. Création et clôture verrouillent d'abord l'antenne : ordre unique, pas d'interblocage | Verrouiller l'intervention seule : une création et une clôture simultanées ne s'attendraient pas, et l'antenne pourrait rester `UP` avec une intervention active. Verrouiller l'intervention puis l'antenne : ordre inverse de la création, risque d'interblocage. Pas de relecture : une clôture concurrente serait écrasée (mesuré) |
 | Erreurs | RFC 9457 Problem Details ; 409 pour les conflits d'état | Format maison : non standard |
 | Rendu des erreurs | Écouteur `kernel.exception` limité à `/api`, à la priorité **-1** : après l'écouteur d'exceptions du pare-feu Security (1) et la journalisation de Symfony (0), qui voient toujours l'exception, et avant le rendu par défaut (-128). Il délègue le corps au `ProblemNormalizer` du Serializer (violations comprises) et ne remplace que le `type`. Corps identique en dev et en prod (`debug: false` imposé) | Priorité positive : fournir une réponse arrête la propagation, les 500 ne seraient plus journalisés et Security ne verrait plus ses exceptions. JSON écrit à la main : on réécrirait ce que Symfony fournit déjà. Corps dépendant de `APP_DEBUG` : les tests (en debug) ne verraient pas ce que reçoit la prod |
 | Codes des erreurs métier | Les exceptions métier ne connaissent pas HTTP : leur statut (404 ou 409), leur `type` et leur `title` sont attribués par `ProblemDetailsFactory`, et leur `detail` donne le message métier. Le `404` générique reste réservé aux erreurs techniques (route inconnue, identifiant malformé). `framework.exceptions` les journalise au niveau `info` | Attribut `#[WithHttpStatus]` sur l'exception : le domaine dépendrait de HttpKernel. Sans niveau de journal dédié, chaque 409 serait journalisé en `CRITICAL` comme une exception non gérée |
