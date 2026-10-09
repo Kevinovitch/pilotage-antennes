@@ -9,9 +9,14 @@ use App\Enum\InterventionPriority;
 use App\Factory\AntennaFactory;
 use App\Factory\InterventionFactory;
 use Doctrine\DBAL\Connection;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Bridge\Doctrine\DataCollector\DoctrineDataCollector;
+use Symfony\Bridge\Doctrine\Middleware\Debug\DebugDataHolder;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\Clock\Test\ClockSensitiveTrait;
+use Symfony\Component\HttpKernel\Profiler\Profile;
+use Symfony\Component\Uid\Uuid;
 
 final class CloseInterventionTest extends WebTestCase
 {
@@ -101,6 +106,84 @@ final class CloseInterventionTest extends WebTestCase
         self::assertSame(2, $this->connection()->fetchOne('SELECT COUNT(*) FROM intervention WHERE antenna_id = ?', [self::id($antenna)]));
     }
 
+    public function testUnknownInterventionIsNotFound(): void
+    {
+        $unknownId = Uuid::v7()->toRfc4122();
+
+        self::assertSame(self::problem(404, 'intervention-not-found', 'Intervention not found', \sprintf('Intervention %s not found.', $unknownId)), $this->close($unknownId));
+    }
+
+    public function testIdentifierThatIsNotAUuidIsRejectedByRoutingBeforeAuthenticationAndAnyQuery(): void
+    {
+        $debugDataHolder = self::getContainer()->get('doctrine.debug_data_holder');
+        self::assertInstanceOf(DebugDataHolder::class, $debugDataHolder);
+        $debugDataHolder->reset();
+        $this->client->enableProfiler();
+
+        // Without a token: the route requirement rejects the URL before the firewall, so a 404 rather than a 401
+        $this->client->request('PATCH', '/api/interventions/not-a-uuid/close');
+
+        // The generic 404 of the routing, not the business intervention-not-found
+        self::assertSame(
+            self::problem(404, 'not-found', 'Not Found'),
+            json_decode((string) $this->client->getResponse()->getContent(), true, flags: \JSON_THROW_ON_ERROR),
+        );
+        $profile = $this->client->getProfile();
+        self::assertInstanceOf(Profile::class, $profile);
+        $collector = $profile->getCollector('db');
+        self::assertInstanceOf(DoctrineDataCollector::class, $collector);
+        self::assertSame(0, $collector->getQueryCount());
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function bodyProvider(): iterable
+    {
+        yield 'ended_at chosen by the client' => ['{"ended_at": "2026-10-01T00:00:00+00:00"}'];
+        yield 'empty JSON object' => ['{}'];
+        yield 'spaces only' => ['   '];
+    }
+
+    #[DataProvider('bodyProvider')]
+    public function testAnyBodyIsABadRequest(string $content): void
+    {
+        $antenna = AntennaFactory::createOne();
+        $id = InterventionFactory::createOne(['antenna' => $antenna])->getId()->toRfc4122();
+
+        self::assertSame(self::problem(400, 'bad-request', 'Bad Request'), $this->request('PATCH', '/api/interventions/'.$id.'/close', $content));
+        $this->assertStillActive($id, $antenna);
+    }
+
+    /**
+     * @return iterable<string, array{array<string, string>, string}>
+     */
+    public static function unauthorizedProvider(): iterable
+    {
+        yield 'no token' => [[], 'Bearer'];
+        yield 'unknown token' => [['HTTP_AUTHORIZATION' => 'Bearer wrong-token'], 'Bearer error="invalid_token"'];
+    }
+
+    /**
+     * @param array<string, string> $server
+     */
+    #[DataProvider('unauthorizedProvider')]
+    public function testClosureWithoutAValidTokenIsUnauthorized(array $server, string $wwwAuthenticate): void
+    {
+        $antenna = AntennaFactory::createOne();
+        $id = InterventionFactory::createOne(['antenna' => $antenna])->getId()->toRfc4122();
+
+        $this->client->request('PATCH', '/api/interventions/'.$id.'/close', server: $server);
+
+        self::assertResponseStatusCodeSame(401);
+        self::assertResponseHeaderSame('WWW-Authenticate', $wwwAuthenticate);
+        self::assertSame(
+            self::problem(401, 'unauthorized', 'Unauthorized'),
+            json_decode((string) $this->client->getResponse()->getContent(), true, flags: \JSON_THROW_ON_ERROR),
+        );
+        $this->assertStillActive($id, $antenna);
+    }
+
     /**
      * @return array<mixed>
      */
@@ -123,6 +206,20 @@ final class CloseInterventionTest extends WebTestCase
         self::assertIsArray($body);
 
         return $body;
+    }
+
+    private function assertStillActive(string $interventionId, Antenna $antenna): void
+    {
+        self::assertNull($this->endedAt($interventionId));
+        self::assertSame('DOWN', $this->antennaStatus($antenna));
+    }
+
+    /**
+     * @return array{type: string, title: string, status: int, detail: string}
+     */
+    private static function problem(int $status, string $slug, string $title, ?string $detail = null): array
+    {
+        return ['type' => 'https://api.example/errors/'.$slug, 'title' => $title, 'status' => $status, 'detail' => $detail ?? $title];
     }
 
     private function endedAt(string $interventionId): ?\DateTimeImmutable
