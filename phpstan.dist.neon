@@ -12,3 +12,5 @@ parameters:
     symfony:
         # Compiled by "cache:warmup --env=test" in the "test" Makefile target
         containerXmlPath: var/cache/test/App_KernelTestDebugContainer.xml
+    doctrine:
+        objectManagerLoader: tests/object-manager.php
