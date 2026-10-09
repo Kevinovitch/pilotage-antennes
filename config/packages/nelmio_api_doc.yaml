@@ -1,0 +1,12 @@
+nelmio_api_doc:
+    html_config:
+        # The default, cdn, loads Swagger UI from jsDelivr: served from public/bundles/ instead
+        assets_mode: bundle
+    documentation:
+        info:
+            title: Pilotage des antennes
+            version: 1.0.0
+    areas:
+        default:
+            # The documentation routes are not part of the API they describe
+            path_patterns: ['^/api(?!/doc(\.json)?$)']
