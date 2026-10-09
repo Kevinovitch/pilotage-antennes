@@ -62,7 +62,8 @@ Autres commandes :
 | Commande | Effet |
 |---|---|
 | `make fixtures` | Vide la base de développement et recharge les données de démonstration |
-| `make test` | Recrée et migre la base de test, puis lance PHPUnit, PHPStan et PHP-CS-Fixer |
+| `make test` | Recrée et migre la base de test, vérifie que `docs/openapi.json` est à jour, puis lance PHPUnit, PHPStan et PHP-CS-Fixer |
+| `make docs` | Régénère `docs/openapi.json` à partir du code |
 | `make stop` | Arrête les conteneurs |
 
 ### Sans Docker
@@ -283,6 +284,46 @@ Chaque violation ne contient que `propertyPath` et `title`. Symfony ajoute `temp
 
 Les erreurs hors de `/api` gardent le rendu standard de Symfony.
 
+### Documentation OpenAPI
+
+Swagger UI est servi sur `/api/doc`, la spécification **OpenAPI 3.1** sur `/api/doc.json`. Elle est aussi versionnée dans `docs/openapi.json`, régénérée par `make docs`. **`make test` échoue si ce fichier diffère de la spécification générée.** Les routes de la documentation ne figurent pas dans la spécification.
+
+**Essayer une route d'écriture :** bouton « Authorize », saisir le token seul, sans le préfixe `Bearer` (`dev-token-change-me` en développement). Le schéma `bearerAuth` ne s'applique qu'au `POST` et au `PATCH` : la liste reste appelable sans token.
+
+**Ce qui vient du code, et ce qui est écrit à la main.** NelmioApiDocBundle déduit les entrées du code :
+
+- les routes et les paramètres de chemin, avec le format UUID imposé par l'exigence de la route ;
+- les paramètres de la liste depuis `ListAntennasQuery` (`#[MapQueryString]`) : valeurs autorisées de `status`, bornes de `page` et `limit` (`Range`), longueur de `city`, valeurs par défaut des arguments du constructeur ;
+- le corps de la création depuis `CreateInterventionRequest` (`#[MapRequestPayload]`) : champs obligatoires, `maxLength` de `technician_identity`, valeurs de `priority` (`Choice`). Les noms passent par le convertisseur snake_case du Serializer, comme dans l'API (`technician_identity`).
+
+Les valeurs des enums de réponse (`AntennaStatus`, `InterventionPriority`) viennent des enums PHP, déclarés comme modèles Nelmio : aucune liste de valeurs n'est recopiée.
+
+Nelmio ne peut pas analyser les tableaux construits par `ResourcePresenter` : **les schémas des réponses** (`Antenna`, `Intervention`, `AntennaList`, `ProblemDetails`) sont écrits à la main dans `config/packages/nelmio_api_doc.yaml`, de même que les codes d'erreur et les exemples, en attributs `#[OA\Response]` sur les contrôleurs. Deux exceptions à l'inférence :
+
+- le corps de la création est déclaré obligatoire (`#[OA\RequestBody(required: true)]`). L'argument du contrôleur est nullable pour transformer un corps vide en `400`, et Nelmio en déduisait un corps facultatif, et même `null` ;
+- la contrainte `NotBlank(normalizer: 'trim')` n'a pas d'équivalent JSON Schema : la documentation indique le champ obligatoire, mais pas qu'une valeur faite d'espaces est refusée.
+
+**Preuve que la spécification décrit les vraies réponses.** Dans les tests, le client HTTP (`OpenApiValidatingBrowser`) valide **chaque réponse d'une opération documentée** contre `docs/openapi.json`, au moment même de la requête :
+
+- le code renvoyé doit être documenté pour l'opération ;
+- le type de média (`application/json` ou `application/problem+json`) doit être documenté pour ce code ;
+- les en-têtes obligatoires doivent être présents (`WWW-Authenticate` pour le `401`) ;
+- le corps doit respecter le schéma (avec `opis/json-schema`). Les schémas interdisent tout champ non décrit (`additionalProperties: false`) : un `trace` ou un `class` qui fuirait ferait échouer le test.
+
+Toutes les réponses produites par les tests sont validées (73 à la livraison de la documentation), et chacun des 14 couples opération et code documentés est produit au moins une fois. Seules deux requêtes ne sont pas validées, parce qu'elles visent des routes inexistantes (`/api/unknown`, `/unknown`), de même que les requêtes de la page de documentation elle-même. Chaque exemple de la spécification est aussi validé contre son schéma.
+
+**Codes documentés par route :**
+
+| Route | Codes |
+|---|---|
+| `GET /api/antennas` | `200`, `422` |
+| `POST /api/antennas/{antennaId}/interventions` | `201`, `400`, `401`, `404` (`not-found`, `antenna-not-found`), `409` (vérification ou index), `415`, `422` |
+| `PATCH /api/interventions/{id}/close` | `200`, `400`, `401`, `404` (`not-found`, `intervention-not-found`), `409` |
+
+Le `405` et le `500` ne sont pas documentés par opération. Le `405` concerne une méthode qu'aucune opération ne décrit, et le `500` n'est pas une réponse prévue ; les deux restent décrits dans le tableau des erreurs ci-dessus.
+
+**Aucune ressource externe.** Par défaut, NelmioApiDocBundle charge Swagger UI depuis jsDelivr (`assets_mode: cdn`), et le mode `offline` y prend encore le logo. Le mode `bundle` le sert depuis l'application : AssetMapper expose les fichiers du bundle directement depuis `vendor/`, sous `/assets/bundles/nelmioapidoc/`. La page ne dépend donc pas de `public/bundles/`, ignoré par Git, et s'affiche sur un clone neuf dès que `composer install` a tourné (au démarrage du conteneur). L'image de production les compile avec `asset-map:compile`. Le validateur en ligne de Swagger UI est désactivé (`validatorUrl: null`). La version embarquée, Swagger UI 5.33, prend en charge OpenAPI 3.1.
+
 **Pourquoi 409 et non 422 pour la double intervention :** le payload est valide, c'est l'**état actuel de la ressource** qui empêche l'opération. C'est la définition même de 409 Conflict.
 
 ---
@@ -374,6 +415,7 @@ make test
 
 Cette commande enchaîne :
 
+- **La vérification de la documentation** : la spécification générée doit être identique à `docs/openapi.json` (sinon : `make docs`) ;
 - **PHPUnit** : tests d'intégration via `WebTestCase`, exécutés contre une **vraie base PostgreSQL** de test (`<base>_test`), dont le schéma est créé **par les migrations**. Les tests vérifient donc aussi la présence de l'index partiel et des contraintes `CHECK`. Chaque test s'exécute dans une transaction annulée à la fin (DAMADoctrineTestBundle). Les données sont créées avec Foundry ; les mêmes factories alimentent les fixtures de démonstration (DoctrineFixturesBundle).
 - **PHPStan** au niveau maximal, avec les extensions Symfony et Doctrine. L'extension Doctrine charge le vrai gestionnaire d'entités (`objectManagerLoader`, `tests/object-manager.php`) : chaque requête DQL est vérifiée contre le mapping, et le type de ses résultats est déduit.
 - **PHP-CS-Fixer** en mode vérification (règles `@Symfony` et `declare_strict_types`).
@@ -412,6 +454,8 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 | Dernière intervention | La plus récente ; à `created_at` égal, celle de plus grand `id`. Le test insère la plus récente en premier : sans `id DESC`, il échoue |
 | Absence de N+1 | Le profileur, activé en test sans collecte par défaut, compte **exactement trois requêtes** pour une page de plusieurs antennes ayant chacune un historique |
 | Validation de la liste | `422` pour `status=FOO`, `status=down`, `status=`, `city=`, `city` trop long, `limit=5000`, `limit=0`, `limit=abc`, `page=0` et une `page` qui ferait déborder l'offset ; aucun nom de classe dans la réponse |
+| Contrat OpenAPI | Chaque réponse des tests d'une opération documentée est validée contre `docs/openapi.json` (code, type de média, en-têtes obligatoires, schéma du corps). Les tests du validateur prouvent qu'il refuse un champ en trop, une valeur hors enum, un code ou un type de média non documenté, un `WWW-Authenticate` absent. Chaque exemple respecte son schéma |
+| Documentation | `/api/doc` ne charge que des fichiers servis par l'application, tous en `200` ; `/api/doc.json` est identique à `docs/openapi.json`, en OpenAPI 3.1, limité aux trois routes, avec `bearerAuth` sur le `POST` et le `PATCH` seulement |
 | Fumée | L'application démarre en environnement `test`, sur la base `_test`, dont le schéma vient des migrations |
 
 **Transactions et DAMA.** Dans les tests, la transaction du service est imbriquée dans celle de DAMA, sous la forme d'un *savepoint*. Le verrou `FOR UPDATE`, l'annulation jusqu'au *savepoint* et la violation réelle de l'index s'y comportent comme en production. Trois comportements ne peuvent pas être testés dans un seul processus : l'attente d'une requête sur le verrou d'une autre, la visibilité d'une ligne validée par une autre transaction, et un vrai `COMMIT`. Ils sont prouvés par les expériences ci-dessous.
@@ -572,7 +616,11 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Authentification | Bearer Token opaque, tokens en variable d'environnement, vérifiés par l'authentificateur `access_token` natif de Symfony | Basic Auth : mot de passe envoyé à chaque requête. JWT : surdimensionné pour une API entre machines |
 | Règles d'accès | Interdit sauf autorisation explicite : `GET` et `HEAD` sont publics sous `/api/`, toute autre méthode exige un token. Toute route d'écriture, présente ou future, est protégée sans liste à maintenir | Lister `POST` et `PATCH` : une future route `PUT` ou `DELETE` serait publique par oubli |
 | Réponse 401 | Un seul service (`UnauthorizedResponder`) sert de point d'entrée (token absent) et de gestionnaire d'échec (token invalide), et passe par `ProblemDetailsFactory`, comme l'écouteur d'erreurs. Le 401 ne passe pas par cet écouteur : Security fournit la réponse lui-même | Réponse construite dans chaque classe : le format serait dupliqué et finirait par diverger |
-| Documentation | OpenAPI générée depuis le code (NelmioApiDocBundle) | Markdown seul ou YAML écrit à la main : dérive inévitable par rapport au code |
+| Documentation | OpenAPI 3.1 générée par NelmioApiDocBundle : entrées déduites du code (routes, DTO, contraintes, enums), schémas des réponses écrits à la main mais vérifiés sur chaque réponse des tests, fichier versionné comparé à la génération par `make test` | Markdown seul ou YAML écrit à la main : dérive inévitable par rapport au code. Décrire les réponses par des classes que Nelmio analyse : une classe par réponse, en plus de `ResourcePresenter`, rien que pour la documentation |
+| Validation des réponses contre la spécification | Client de test qui valide chaque réponse avec `opis/json-schema` (3 paquets, en dev seulement). Coût mesuré : environ 0,5 ms par réponse, 2 à 3 ms avec Xdebug, soit environ 0,2 s sur la suite | `league/openapi-psr7-validator` : une dizaine de paquets, dont une conversion PSR-7 de chaque réponse, et une prise en charge partielle d'OpenAPI 3.1. Valider dans les helpers de chaque test : un appel oublié échapperait à la vérification |
+| Version d'OpenAPI | 3.1 : les schémas sont du JSON Schema standard (`type: [string, "null"]`), validables tels quels | 3.0 : son `nullable` n'est pas du JSON Schema, et les validateurs génériques l'ignorent |
+| Fichiers de Swagger UI | `assets_mode: bundle`, servis par AssetMapper depuis `vendor/` | `cdn` (valeur par défaut) : dépend de jsDelivr. `offline` : scripts copiés dans chaque page, et le logo vient quand même du CDN |
+| Contenu des violations | `propertyPath` et `title` seulement | Violations complètes de Symfony : `template`, `parameters` et `type` sont internes, et `parameters.hint` nommait la propriété PHP d'un champ manquant |
 | Tests | PHPUnit sur PostgreSQL réel | SQLite : ne supporte ni `SELECT … FOR UPDATE`, ni `DISTINCT ON`, ni `timestamptz` ; on testerait une autre application |
 | Frontend | Twig + `fetch` natif + Bootstrap via AssetMapper | Tailwind ou Webpack Encore : étape de build inutile pour une page unique |
 | Lancement | Docker Compose, FrankenPHP + PostgreSQL | Nginx + PHP-FPM : un conteneur et une configuration de plus pour le même résultat |
