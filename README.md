@@ -147,6 +147,22 @@ Réponse `200` :
 
 `last_intervention` vaut `null` pour une antenne sans historique. Une création étant refusée tant qu'une intervention est active, **l'intervention active est toujours la dernière** : `last_intervention.ended_at === null` signifie que l'antenne a une intervention en cours.
 
+Les clés sont en snake_case, et toutes les dates sont converties **en UTC** puis écrites en ISO 8601, quel que soit le fuseau de la session PostgreSQL.
+
+**Ordre.** Les antennes sont triées par `created_at` puis par `id`, tous deux croissants. L'ordre est **total**, puisque `id` est unique : deux antennes créées à la même seconde gardent toujours le même ordre, donc aucune antenne n'est vue deux fois ni oubliée d'une page à l'autre. Ce sont aussi les clés d'une future pagination par curseur (section 10) : en changer ne modifiera pas l'ordre vu par les clients.
+
+**Cas limites.**
+
+| Requête | Réponse | Raison |
+|---|---|---|
+| `city=` ou `status=` vide | `422` | Une valeur vide n'est pas un filtre : l'ignorer renverrait toutes les antennes, filtrer sur `''` une liste vide sans explication |
+| `status` hors de `UP` et `DOWN`, y compris en minuscules | `422` | Le paramètre est validé comme une chaîne parmi les valeurs de l'enum, puis converti. Désérialisé directement en enum, il produirait un message trompeur (« should be of type int\|string ») contenant le nom de la classe PHP |
+| `city` de plus de 100 caractères | `422` | Longueur de la colonne : aucune antenne ne peut correspondre |
+| `page` au-delà de 46 116 860 184 273 879 | `422` | `intdiv(PHP_INT_MAX, 200)` : garde contre le dépassement d'entier du calcul de l'offset (un `500` sinon), pas une règle métier |
+| Page au-delà de la dernière | `200`, `data: []`, `meta` exact | La page existe, elle est vide. Un `404` deviendrait aléatoire quand des antennes disparaissent entre deux appels ; `total_pages` indique où s'arrêter |
+| Aucune antenne | `200`, `total: 0`, `total_pages: 0` | `ceil(0 / limit)` |
+| Paramètre inconnu (`stauts=DOWN`) | Ignoré | Comportement par défaut de Symfony et convention HTTP (paramètres anti-cache, par exemple). Le rejeter demanderait de convertir l'exception du Serializer, qui sinon produirait un `500` |
+
 ### Création d'une intervention
 
 Corps de la requête :
@@ -305,7 +321,7 @@ make test
 Cette commande enchaîne :
 
 - **PHPUnit** : tests d'intégration via `WebTestCase`, exécutés contre une **vraie base PostgreSQL** de test (`<base>_test`), dont le schéma est créé **par les migrations**. Les tests vérifient donc aussi la présence de l'index partiel et des contraintes `CHECK`. Chaque test s'exécute dans une transaction annulée à la fin (DAMADoctrineTestBundle). Les données sont créées avec Foundry ; les mêmes factories alimentent les fixtures de démonstration (DoctrineFixturesBundle).
-- **PHPStan** au niveau maximal, avec les extensions Symfony et Doctrine.
+- **PHPStan** au niveau maximal, avec les extensions Symfony et Doctrine. L'extension Doctrine charge le vrai gestionnaire d'entités (`objectManagerLoader`, `tests/object-manager.php`) : chaque requête DQL est vérifiée contre le mapping, et le type de ses résultats est déduit.
 - **PHP-CS-Fixer** en mode vérification (règles `@Symfony` et `declare_strict_types`).
 
 La commande s'arrête au premier outil en échec, avec un code de sortie non nul.
@@ -332,7 +348,11 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 | Règles d'accès | `GET`/`HEAD` publics sous `/api/`, toute autre méthode (y compris `PUT` et `DELETE`, sans route) exige un token ; pare-feu sans état |
 | Validation | `422` avec `violations` |
 | Ressource introuvable | `404` |
-| Liste | Filtres `city` et `status`, `last_intervention`, pagination |
+| Liste | Forme exacte d'un élément (snake_case, dates converties en UTC, `last_intervention` à `null` sans historique), filtres `city` et `status`, `meta`, page au-delà de la dernière, accès sans token |
+| Ordre de la liste | Parcours de toutes les pages sur des `created_at` identiques : aucun doublon, aucun oubli |
+| Dernière intervention | La plus récente ; à `created_at` égal, celle de plus grand `id`. Le test insère la plus récente en premier : sans `id DESC`, il échoue |
+| Absence de N+1 | Le profileur, activé en test sans collecte par défaut, compte **exactement trois requêtes** pour une page de plusieurs antennes ayant chacune un historique |
+| Validation de la liste | `422` pour `status=FOO`, `status=down`, `status=`, `city=`, `city` trop long, `limit=5000`, `limit=0`, `limit=abc`, `page=0` et une `page` qui ferait déborder l'offset ; aucun nom de classe dans la réponse |
 | Fumée | L'application démarre en environnement `test`, sur la base `_test`, dont le schéma vient des migrations |
 
 **Sur la concurrence réelle :** PHPUnit s'exécute dans un seul processus et ne peut pas reproduire deux requêtes réellement simultanées. Plutôt qu'un test fragile, le test « Garantie de la base » prouve que l'invariant tient quel que soit l'ordre d'arrivée des requêtes. La démonstration manuelle de la section 5 montre le comportement de bout en bout.
@@ -351,7 +371,10 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 | `status` | `varchar(4)` | NOT NULL, `CHECK (status IN ('UP','DOWN'))`, défaut `UP` |
 | `created_at` | `timestamptz` | NOT NULL |
 
-Index : `(city, status)`.
+Index :
+
+- `(city, status)` : filtres de la liste et leur comptage ;
+- `(created_at, id)` : ordre de la liste. La première page est lue directement dans l'index, sans tri (voir les mesures ci-dessous).
 
 ### `intervention`
 
@@ -383,17 +406,48 @@ Index :
 La liste s'exécute en **trois requêtes, quelle que soit la taille de la page**, et **aucune requête n'est faite par antenne** :
 
 1. une requête DQL charge la page d'antennes filtrée ;
-2. une requête de comptage alimente `meta.total` (et donc `meta.total_pages`), rendue rapide par l'index `(city, status)` ;
-3. une requête SQL native récupère la dernière intervention de chacune des antennes de la page :
+2. une requête de comptage alimente `meta.total` (et donc `meta.total_pages`). Elle partage le filtrage de la page, donc le total ne peut pas diverger de la page. Elle profite de l'index `(city, status)` quand la ville est filtrée ;
+3. une requête SQL native récupère la dernière intervention de chacune des antennes de la page. Elle n'est pas lancée pour une page vide, qui ne coûte donc que deux requêtes :
 
 ```sql
 SELECT DISTINCT ON (antenna_id) *
 FROM intervention
 WHERE antenna_id IN (:ids)
-ORDER BY antenna_id DESC, created_at DESC;
+ORDER BY antenna_id DESC, created_at DESC, id DESC;
 ```
 
-Les deux colonnes sont triées dans le même sens : PostgreSQL parcourt alors l'index `(antenna_id, created_at)` à l'envers (*Index Scan Backward*), sans étape de tri. Avec `ORDER BY antenna_id, created_at DESC`, il lui faudrait un tri supplémentaire. Le résultat est le même : `DISTINCT ON` garde l'intervention la plus récente de chaque antenne, et l'ordre des antennes entre elles n'a pas d'importance puisque l'assemblage se fait en PHP.
+`DISTINCT ON` garde la première ligne de chaque antenne dans l'ordre demandé, donc l'intervention la plus récente. Les dates étant stockées à la seconde, deux interventions peuvent avoir le même `created_at` (une clôture suivie d'une création dans la même seconde) : `id DESC` les départage, puisque les UUID v7 sont ordonnés dans le temps. L'ordre des antennes entre elles est sans importance, l'assemblage se faisant en PHP. La requête est hydratée en entités : l'antenne de chaque intervention est déjà chargée par la première requête, Doctrine la reprend sans requête supplémentaire.
+
+**Plan réel** (page de 200 antennes, deux interventions chacune) : un *Bitmap Index Scan* sur `(antenna_id, created_at)` sélectionne les 400 interventions de la page, puis PostgreSQL les trie en mémoire (*quicksort*), en **1,3 à 6,4 ms**. L'index sert à trouver les interventions de la page, pas à fournir l'ordre : trier quelques centaines de lignes ne coûte rien.
+
+### Performances mesurées
+
+Mesures sur **100 300 antennes et 200 534 interventions**, générées en SQL dans une transaction annulée à la fin. Temps médian de 30 appels traités par le Kernel en `prod` avec OPcache, sur Docker Desktop (WSL 2). Le temps HTTP comprend le PHP, qui coûte environ 0,3 ms par antenne renvoyée (hydratation, mise en forme, JSON).
+
+Répartition uniforme (une antenne sur six `DOWN`) :
+
+| Requête | Sans `(created_at, id)` | Avec |
+|---|---|---|
+| `city=Lyon&status=DOWN` | 26,6 ms | 29,9 ms |
+| `city=Lyon` | 33,5 ms | 31,4 ms |
+| Sans filtre, page 1 | 53,2 ms | 39,6 ms |
+| Sans filtre, `limit=200` | 103,8 ms | 81,5 ms |
+| Sans filtre, `page=2000` | 111,5 ms | 103,5 ms |
+
+Répartition réaliste (1 % d'antennes `DOWN`, et 17 seulement à Nice sur 10 033) :
+
+| Requête | Sans `(created_at, id)` | Avec |
+|---|---|---|
+| `status=DOWN` (« qu'est-ce qui est en panne ? ») | 67,4 ms | 69,0 ms |
+| `city=Nice&status=DOWN` | 29,5 ms | 23,5 ms |
+
+Ce que montrent les plans d'exécution :
+
+- **Première page sans filtre :** sans l'index, PostgreSQL parcourt toute la table puis garde les 50 premières lignes (*top-N heapsort*, 25 ms) ; avec l'index, il lit 50 entrées et s'arrête (**0,2 ms**).
+- **`status=DOWN` :** l'index `(city, status)` ne sert pas, `status` n'étant pas sa première colonne. Avec l'index `(created_at, id)`, PostgreSQL le parcourt dans l'ordre et s'arrête après 50 antennes `DOWN` (13 ms, contre 17 ms pour un parcours complet suivi d'un tri). Le temps HTTP est dominé par le comptage, qui parcourt toute la table (15 à 28 ms).
+- **Ville presque sans panne :** le planificateur garde `(city, status)` puis trie les 17 lignes (0,2 ms). Parcourir `(created_at, id)` l'obligerait à lire toute la table pour ne pas trouver 50 lignes, et il ne le fait pas.
+- **Pages lointaines :** `OFFSET` oblige à lire puis jeter toutes les lignes qui précèdent la page. Avec ou sans l'index, `page=2000` reste autour de **100 ms** (tri sur disque de 100 000 lignes, ou parcours de 100 000 entrées d'index). Voir la section 10.
+- **Comptage :** 2 à 4 ms quand l'index `(city, status)` s'applique, 15 à 28 ms sinon (parcours de toute la table).
 
 ---
 
@@ -421,7 +475,10 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Identifiants | UUID v7 | Entiers auto-incrémentés : ressources énumérables. UUID v4 : non ordonnés, moins efficaces en index |
 | Enums | Enums PHP + `varchar` + `CHECK` | Type `ENUM` PostgreSQL : difficile à faire évoluer, mal géré par Doctrine |
 | Dates | `timestamptz`, en UTC, objets immuables | `timestamp` sans fuseau : source de bugs aux changements d'heure |
-| Index de la dernière intervention | `(antenna_id, created_at)` géré par Doctrine, parcouru à l'envers par la requête | Index `(antenna_id, created_at DESC)` : Doctrine ne sait pas déclarer le sens `DESC`, il faudrait l'écrire à la main, et le mapping ne décrirait plus la base réelle |
+| Index de la dernière intervention | `(antenna_id, created_at)` géré par Doctrine. Il sélectionne les interventions de la page ; PostgreSQL les trie ensuite en mémoire, quelques centaines de lignes au plus | Index `(antenna_id, created_at DESC)` : Doctrine ne sait pas déclarer le sens `DESC`, il faudrait l'écrire à la main, et le mapping ne décrirait plus la base réelle. Le plan mesuré n'y gagnerait rien |
+| Ordre de la liste | `created_at` puis `id`, croissants, avec l'index `(created_at, id)` : ordre total, première page lue sans tri, mêmes clés qu'une future pagination par curseur | `id` seul : ordre d'insertion, sans lien avec `created_at` quand les dates sont importées. Tri sans index : la première page sans filtre trie toute la table |
+| Liste en trois requêtes | Page (DQL), total (DQL, même filtrage que la page), dernières interventions (SQL natif `DISTINCT ON`), assemblées en PHP | Jointure sur la dernière intervention : sous-requête corrélée par antenne. Chargement paresseux : une requête par antenne (N+1) |
+| Validation des filtres | DTO et `#[MapQueryString]`, avec un `422` explicite (Symfony renvoie `404` par défaut) | Paramètres lus à la main dans la requête : validation dispersée, erreurs hors du format Problem Details |
 | Index partiel | Déclaré dans le mapping (`where`) | Filtre de schéma : Doctrine ignorerait l'index au lieu de le connaître |
 | Immuabilité des entités | Aucun setter ; `readonly` sur les chaînes, les enums et la relation, pas sur l'`id` ni sur `created_at` | `readonly` partout : Doctrine compare une propriété `readonly` à l'identique (`!==`) et refuse de réhydrater un objet égal mais distinct (`Uuid`, `DateTimeImmutable`), ce qui casse le chargement paresseux et `refresh()` |
 | Factories et fixtures | Foundry et DoctrineFixturesBundle, dans `src/Factory` et `src/DataFixtures`. Ces dossiers sont exclus du chargement automatique des services, et les fixtures ne sont déclarées qu'en `dev` et en `test` : le conteneur de production ne charge jamais ces classes, qui dépendent de paquets absents d'un `composer install --no-dev` | Dans `tests/` : les fixtures du code applicatif dépendraient de l'espace de noms des tests, que l'image de production n'embarque pas |
@@ -451,7 +508,7 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 
 - **Gestion des tokens :** passer d'une liste en variable d'environnement à une table `api_client` stockant des tokens **hachés**, avec expiration, révocation et rattachement à l'identité du technicien (qui permettrait de déduire `technician_identity` de l'authentification).
 - **CORS :** la règle « interdit sauf autorisation explicite » exige un token pour toute méthode autre que `GET` et `HEAD`, donc aussi pour la requête préliminaire `OPTIONS` d'un navigateur. Il faudra ouvrir `OPTIONS` (par exemple avec NelmioCorsBundle) si l'API est un jour appelée depuis une autre origine que la page de supervision.
-- **Pagination par curseur (keyset)** sur `(created_at, id)` : le décompte `total` et les pages lointaines deviennent coûteux à très grande échelle.
+- **Pagination par curseur (keyset)** sur `(created_at, id)` : avec `OFFSET`, les pages lointaines restent autour de **100 ms** sur 100 000 antennes, avec ou sans index (section 7), car PostgreSQL doit lire puis jeter toutes les lignes qui précèdent la page. Seul un curseur (`WHERE (created_at, id) > (:dernier_created_at, :dernier_id)`) les rend aussi rapides que la première, grâce à l'index `(created_at, id)` déjà en place. Le décompte `total`, qui parcourt toute la table sans filtre sélectif, pourrait alors devenir facultatif.
 - **Recherche par ville :** le filtre `city` est une égalité stricte ; une recherche insensible à la casse ou partielle demanderait un index adapté (`citext` ou `pg_trgm`).
 - **Historique des interventions** d'une antenne : route `GET /api/antennas/{id}/interventions`, non demandée.
 - **Observabilité :** Monolog avec des logs JSON et des traces complètes (l'enregistreur par défaut de Symfony n'écrit que la classe, le message, le fichier et la ligne de l'exception), configuré pour ne plus remonter les 404 comme des erreurs (option `excluded_http_codes` du gestionnaire `fingers_crossed`), logs structurés des transitions de statut, métriques et limitation de débit (rate limiting) sur les routes d'écriture.
