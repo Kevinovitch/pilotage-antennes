@@ -53,7 +53,7 @@ final readonly class ResourcePresenter
     /**
      * @return array<string, mixed>
      */
-    private function intervention(Intervention $intervention): array
+    public function intervention(Intervention $intervention): array
     {
         return [
             'id' => $intervention->getId()->toRfc4122(),

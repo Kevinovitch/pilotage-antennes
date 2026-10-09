@@ -20,6 +20,11 @@ final class InterventionRepository extends ServiceEntityRepository
         parent::__construct($registry, Intervention::class);
     }
 
+    public function findActiveFor(Antenna $antenna): ?Intervention
+    {
+        return $this->findOneBy(['antenna' => $antenna, 'endedAt' => null]);
+    }
+
     /**
      * Latest intervention of each given antenna, in a single query whatever their number.
      *

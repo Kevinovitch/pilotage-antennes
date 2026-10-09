@@ -8,9 +8,15 @@ framework:
     #esi: true
     #fragments: true
 
-    # Expected business outcomes (rendered as 409), not incidents: the error logger, which runs
+    # Snake_case on the wire, camelCase in PHP: also applied to the property paths of the 422 violations
+    serializer:
+        name_converter: serializer.name_converter.camel_case_to_snake_case
+
+    # Expected business outcomes (rendered as 404 and 409), not incidents: the error logger, which runs
     # before ApiExceptionListener, would otherwise log them as CRITICAL uncaught exceptions
     exceptions:
+        App\Exception\AntennaNotFoundException:
+            log_level: info
         App\Exception\ActiveInterventionExistsException:
             log_level: info
         App\Exception\InterventionAlreadyClosedException:

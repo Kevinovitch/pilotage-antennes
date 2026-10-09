@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http;
 
 use App\Exception\ActiveInterventionExistsException;
+use App\Exception\AntennaNotFoundException;
 use App\Exception\InterventionAlreadyClosedException;
 use Symfony\Component\ErrorHandler\Exception\FlattenException;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -19,9 +20,10 @@ final readonly class ProblemDetailsFactory
     private const string TYPE_PREFIX = 'https://api.example/errors/';
 
     // Business exceptions do not know HTTP: their status, slug and title are decided here
-    private const array CONFLICTS = [
-        ActiveInterventionExistsException::class => ['active-intervention-exists', 'Active intervention already exists'],
-        InterventionAlreadyClosedException::class => ['intervention-already-closed', 'Intervention already closed'],
+    private const array BUSINESS_ERRORS = [
+        AntennaNotFoundException::class => [Response::HTTP_NOT_FOUND, 'antenna-not-found', 'Antenna not found'],
+        ActiveInterventionExistsException::class => [Response::HTTP_CONFLICT, 'active-intervention-exists', 'Active intervention already exists'],
+        InterventionAlreadyClosedException::class => [Response::HTTP_CONFLICT, 'intervention-already-closed', 'Intervention already closed'],
     ];
 
     public function __construct(
@@ -31,12 +33,12 @@ final readonly class ProblemDetailsFactory
 
     public function create(\Throwable $exception): JsonResponse
     {
-        $conflict = self::CONFLICTS[$exception::class] ?? null;
+        $businessError = self::BUSINESS_ERRORS[$exception::class] ?? null;
 
-        $flattened = FlattenException::createFromThrowable($exception, null === $conflict ? null : Response::HTTP_CONFLICT);
+        $flattened = FlattenException::createFromThrowable($exception, $businessError[0] ?? null);
         $status = $flattened->getStatusCode();
-        $title = $conflict[1] ?? (Response::HTTP_UNPROCESSABLE_ENTITY === $status ? 'Validation Failed' : $flattened->getStatusText());
-        $slug = $conflict[0] ?? strtolower(trim((string) preg_replace('/[^a-z0-9]+/i', '-', $title), '-'));
+        $title = $businessError[2] ?? (Response::HTTP_UNPROCESSABLE_ENTITY === $status ? 'Validation Failed' : $flattened->getStatusText());
+        $slug = $businessError[1] ?? strtolower(trim((string) preg_replace('/[^a-z0-9]+/i', '-', $title), '-'));
 
         $problem = $this->normalizer->normalize($flattened, 'json', [
             'exception' => $exception,
@@ -48,7 +50,7 @@ final readonly class ProblemDetailsFactory
         \assert(\is_array($problem));
 
         $problem['type'] = self::TYPE_PREFIX.$slug;
-        if (null !== $conflict) {
+        if (null !== $businessError) {
             $problem['detail'] = $exception->getMessage();
         }
 
