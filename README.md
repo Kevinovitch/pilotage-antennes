@@ -450,6 +450,7 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 ## 10. Limites et pistes d'amélioration
 
 - **Gestion des tokens :** passer d'une liste en variable d'environnement à une table `api_client` stockant des tokens **hachés**, avec expiration, révocation et rattachement à l'identité du technicien (qui permettrait de déduire `technician_identity` de l'authentification).
+- **CORS :** la règle « interdit sauf autorisation explicite » exige un token pour toute méthode autre que `GET` et `HEAD`, donc aussi pour la requête préliminaire `OPTIONS` d'un navigateur. Il faudra ouvrir `OPTIONS` (par exemple avec NelmioCorsBundle) si l'API est un jour appelée depuis une autre origine que la page de supervision.
 - **Pagination par curseur (keyset)** sur `(created_at, id)` : le décompte `total` et les pages lointaines deviennent coûteux à très grande échelle.
 - **Recherche par ville :** le filtre `city` est une égalité stricte ; une recherche insensible à la casse ou partielle demanderait un index adapté (`citext` ou `pg_trgm`).
 - **Historique des interventions** d'une antenne : route `GET /api/antennas/{id}/interventions`, non demandée.
