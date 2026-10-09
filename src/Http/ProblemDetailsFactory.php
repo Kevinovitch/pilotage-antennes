@@ -7,6 +7,7 @@ namespace App\Http;
 use App\Exception\ActiveInterventionExistsException;
 use App\Exception\AntennaNotFoundException;
 use App\Exception\InterventionAlreadyClosedException;
+use App\Exception\InterventionNotFoundException;
 use Symfony\Component\ErrorHandler\Exception\FlattenException;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
@@ -22,6 +23,7 @@ final readonly class ProblemDetailsFactory
     // Business exceptions do not know HTTP: their status, slug and title are decided here
     private const array BUSINESS_ERRORS = [
         AntennaNotFoundException::class => [Response::HTTP_NOT_FOUND, 'antenna-not-found', 'Antenna not found'],
+        InterventionNotFoundException::class => [Response::HTTP_NOT_FOUND, 'intervention-not-found', 'Intervention not found'],
         ActiveInterventionExistsException::class => [Response::HTTP_CONFLICT, 'active-intervention-exists', 'Active intervention already exists'],
         InterventionAlreadyClosedException::class => [Response::HTTP_CONFLICT, 'intervention-already-closed', 'Intervention already closed'],
     ];

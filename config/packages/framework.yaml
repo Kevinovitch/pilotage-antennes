@@ -21,6 +21,8 @@ framework:
             log_level: info
         App\Exception\InterventionAlreadyClosedException:
             log_level: info
+        App\Exception\InterventionNotFoundException:
+            log_level: info
 
 when@test:
     framework:

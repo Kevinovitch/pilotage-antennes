@@ -7,6 +7,7 @@ namespace App\Tests\EventListener;
 use App\EventListener\ApiExceptionListener;
 use App\Exception\ActiveInterventionExistsException;
 use App\Exception\InterventionAlreadyClosedException;
+use App\Exception\InterventionNotFoundException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\HttpFoundation\Request;
@@ -60,6 +61,11 @@ final class ApiExceptionListenerTest extends KernelTestCase
             new InterventionAlreadyClosedException(Uuid::fromString('0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10')),
             409, 'intervention-already-closed', 'Intervention already closed',
             'Intervention 0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10 is already closed.',
+        ];
+        yield 'intervention not found' => [
+            new InterventionNotFoundException(Uuid::fromString('0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10')),
+            404, 'intervention-not-found', 'Intervention not found',
+            'Intervention 0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10 not found.',
         ];
         yield 'unexpected error' => [
             new \RuntimeException('SQLSTATE[08006] password authentication failed for user "app"'),
