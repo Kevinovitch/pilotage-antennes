@@ -13,6 +13,8 @@ use Symfony\Component\Uid\Uuid;
 
 #[ORM\Entity(repositoryClass: AntennaRepository::class)]
 #[ORM\Index(name: 'idx_antenna_city_status', columns: ['city', 'status'])]
+// Serves the list order and, later, cursor pagination on the same keys
+#[ORM\Index(name: 'idx_antenna_created_at_id', columns: ['created_at', 'id'])]
 final class Antenna
 {
     // Object-valued properties are not readonly: Doctrine compares readonly values by identity
