@@ -1,0 +1,8 @@
+services:
+    # Every response of the test client is checked against docs/openapi.json.
+    # Same arguments as the definition of FrameworkBundle, only the class changes.
+    test.client:
+        class: App\Tests\OpenApi\OpenApiValidatingBrowser
+        arguments: ['@kernel', '%test.client.parameters%', '@test.client.history', '@test.client.cookiejar']
+        shared: false
+        public: true
