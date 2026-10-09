@@ -274,10 +274,12 @@ Exemple de 422 :
   "status": 422,
   "detail": "description: This value should not be blank.",
   "violations": [
-    { "propertyPath": "description", "title": "This value should not be blank.", "template": "This value should not be blank.", "parameters": { "{{ value }}": "\"\"" }, "type": "urn:uuid:c1051bb4-d103-4f74-8988-acbcafc7fdc3" }
+    { "propertyPath": "description", "title": "This value should not be blank." }
   ]
 }
 ```
+
+Chaque violation ne contient que `propertyPath` et `title`. Symfony ajoute `template`, `parameters` et `type`, qui sont retirés : ce sont des détails internes, et `parameters.hint` nommait la propriété PHP d'un champ manquant (`technicianIdentity`).
 
 Les erreurs hors de `/api` gardent le rendu standard de Symfony.
 

@@ -52,6 +52,17 @@ final readonly class ProblemDetailsFactory
         \assert(\is_array($problem));
 
         $problem['type'] = self::TYPE_PREFIX.$slug;
+        if (isset($problem['violations']) && \is_array($problem['violations'])) {
+            // template, parameters and type are Symfony internals; parameters.hint even names the PHP property
+            $problem['violations'] = array_map(
+                static function (mixed $violation): array {
+                    \assert(\is_array($violation));
+
+                    return ['propertyPath' => $violation['propertyPath'], 'title' => $violation['title']];
+                },
+                $problem['violations'],
+            );
+        }
         if (null !== $businessError) {
             $problem['detail'] = $exception->getMessage();
         }

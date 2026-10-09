@@ -140,6 +140,19 @@ final class CreateInterventionTest extends WebTestCase
         $this->assertNothingWritten($antenna);
     }
 
+    public function testMissingFieldDoesNotExposeThePhpPropertyName(): void
+    {
+        $antenna = AntennaFactory::createOne();
+
+        $body = $this->post(self::uri($antenna), '{"description": "Panne", "priority": "HIGH"}');
+
+        self::assertResponseStatusCodeSame(422);
+        self::assertSame([
+            ['propertyPath' => 'technician_identity', 'title' => 'This value should be of type string.'],
+        ], $body['violations']);
+        self::assertStringNotContainsString('technicianIdentity', (string) $this->client->getResponse()->getContent());
+    }
+
     public function testTechnicianIdentityOf255CharactersIsAccepted(): void
     {
         $body = $this->create(AntennaFactory::createOne(), ['technician_identity' => str_repeat('a', 255)] + self::VALID_PAYLOAD);

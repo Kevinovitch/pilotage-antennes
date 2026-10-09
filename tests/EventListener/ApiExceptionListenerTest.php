@@ -114,16 +114,11 @@ final class ApiExceptionListenerTest extends KernelTestCase
         self::assertSame(422, $problem['status']);
         self::assertSame("description: This value should not be blank.\npriority: The value you selected is not a valid choice.", $problem['detail']);
         self::assertIsArray($problem['violations']);
-        self::assertSame(
-            [
-                ['description', 'This value should not be blank.'],
-                ['priority', 'The value you selected is not a valid choice.'],
-            ],
-            array_map(
-                static fn (mixed $violation): array => \is_array($violation) ? [$violation['propertyPath'], $violation['title']] : [],
-                $problem['violations'],
-            ),
-        );
+        // Only the path and the message: template, parameters and type are Symfony internals
+        self::assertSame([
+            ['propertyPath' => 'description', 'title' => 'This value should not be blank.'],
+            ['propertyPath' => 'priority', 'title' => 'The value you selected is not a valid choice.'],
+        ], $problem['violations']);
         self::assertArrayNotHasKey('trace', $problem);
     }
 
@@ -141,10 +136,9 @@ final class ApiExceptionListenerTest extends KernelTestCase
         self::assertSame('https://api.example/errors/validation-failed', $problem['type']);
         self::assertSame('Validation Failed', $problem['title']);
         self::assertSame('priority: This value should be of type int.', $problem['detail']);
-        self::assertIsArray($problem['violations']);
-        self::assertIsArray($problem['violations'][0]);
-        self::assertSame('priority', $problem['violations'][0]['propertyPath']);
-        self::assertSame('This value should be of type int.', $problem['violations'][0]['title']);
+        self::assertSame([
+            ['propertyPath' => 'priority', 'title' => 'This value should be of type int.'],
+        ], $problem['violations']);
         self::assertStringNotContainsString('Internal denormalizer message', (string) $response->getContent());
     }
 
