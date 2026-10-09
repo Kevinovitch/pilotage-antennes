@@ -27,7 +27,12 @@ API REST de production permettant aux techniciens de piloter le statut des anten
 
 **Choix du framework.** J'ai choisi Symfony 7.4 LTS pour son typage strict de bout en bout : entités Doctrine aux propriétés explicites, DTO d'entrée désérialisés et validés avant d'atteindre le contrôleur (`#[MapRequestPayload]`, `#[MapQueryString]`). Son composant Security fournit nativement l'authentification par Bearer Token, et le support long terme de la version LTS convient à un outil de production. J'ai volontairement écarté API Platform : il aurait masqué dans des processors la logique métier que ce test cherche justement à évaluer.
 
-**Unicité de l'intervention active (gestion de la concurrence).** L'invariant est garanti à deux niveaux. Un **index unique partiel PostgreSQL** sur `intervention(antenna_id) WHERE ended_at IS NULL` le rend inviolable au niveau de la base, quel que soit le chemin d'écriture (requêtes concurrentes, script SQL, futur bug applicatif). La création et la clôture s'exécutent par ailleurs dans une **transaction avec verrou pessimiste** (`SELECT … FOR UPDATE`) sur la ligne de l'antenne : les opérations concurrentes sur une même antenne sont sérialisées sans bloquer les autres antennes, et la cohérence entre les interventions et le statut `UP`/`DOWN` est préservée. Toute tentative de doublon, y compris une violation de l'index levée par la base, est restituée en **409 Conflict** explicite.
+**Unicité de l'intervention active (gestion de la concurrence).** L'invariant est garanti à deux niveaux.
+
+- **Verrou pessimiste.** La création et la clôture s'exécutent dans une **transaction** qui commence par verrouiller la ligne de l'antenne (`SELECT … FOR UPDATE`). Les opérations concurrentes sur une même antenne passent ainsi une par une, sans bloquer les autres antennes. La vérification « l'antenne a-t-elle déjà une intervention active ? » s'exécute une fois le verrou obtenu : en `READ COMMITTED`, elle voit donc ce que la requête précédente vient de valider. L'insertion et le passage à `DOWN` suivent, dans la même transaction, ce qui préserve la cohérence entre les interventions et le statut `UP`/`DOWN`.
+- **Index unique partiel PostgreSQL** sur `intervention(antenna_id) WHERE ended_at IS NULL`. Il rend l'invariant inviolable au niveau de la base, quel que soit le chemin d'écriture (requêtes concurrentes, script SQL, futur bug applicatif).
+
+Toute tentative de doublon est restituée en **409 Conflict** explicite : par la vérification dans le cas normal, ou par la violation de l'index, convertie en 409, si une écriture a contourné le verrou. Mesuré : 25 créations simultanées sur une même antenne, répétées sur 5 antennes, donnent chaque fois exactement un `201` et 24 `409`, avec une seule intervention active en base (section 6).
 
 ---
 
@@ -169,11 +174,32 @@ Corps de la requête :
 
 | Champ | Type | Contraintes |
 |---|---|---|
-| `description` | string | Obligatoire, non vide |
-| `technician_identity` | string | Obligatoire, 255 caractères maximum |
-| `priority` | string | `LOW`, `MEDIUM` ou `HIGH` |
+| `description` | string | Obligatoire, non vide (une valeur faite d'espaces compte comme vide) |
+| `technician_identity` | string | Obligatoire, non vide, 255 caractères maximum |
+| `priority` | string | `LOW`, `MEDIUM` ou `HIGH`, en majuscules |
 
-Réponse **201** avec l'intervention créée, dont l'`id` sert ensuite à la clôture. L'antenne passe à `DOWN` dans la même transaction.
+Les valeurs sont enregistrées telles qu'envoyées. Le corps doit être envoyé en JSON (`Content-Type: application/json`).
+
+Réponse **201** avec l'intervention créée, dont l'`id` sert ensuite à la clôture. L'antenne passe à `DOWN` dans la même transaction. `created_at` est fixé par le serveur, à la seconde, à partir d'une horloge injectée (`ClockInterface`), figée dans les tests.
+
+**Erreurs possibles, dans l'ordre où elles sont vérifiées :**
+
+| Étape | Code | Cas |
+|---|---|---|
+| Routage | `404` `not-found` | Identifiant d'antenne qui n'est pas un UUID. Rejeté par l'exigence de la route, **avant l'authentification** et sans aucune requête SQL |
+| Authentification | `401` | Token absent ou invalide |
+| Corps | `400` | Corps vide ou JSON malformé. Un corps vide donne `400` même sans `Content-Type` : Symfony vérifie qu'il y a un corps avant d'en vérifier le format |
+| Corps | `415` | Corps non vide qui n'est pas déclaré en JSON (`text/plain`, formulaire, `Content-Type` absent) |
+| Corps | `422` | Champ manquant, de mauvais type ou invalide, avec un élément par champ dans `violations` |
+| Antenne | `404` `antenna-not-found` | Aucune antenne avec cet identifiant |
+| Intervention active | `409` `active-intervention-exists` | L'antenne a déjà une intervention active ; rien n'est modifié |
+
+Les chemins des violations (`propertyPath`) sont ceux de l'API, en snake_case (`technician_identity`), et `priority` est validé comme une chaîne parmi les valeurs de l'enum avant d'être converti : aucun nom de classe PHP n'apparaît dans un `422`.
+
+**Ce qui se passe en cas de conflit.** La vérification renvoie le `409` avec l'identifiant de l'intervention active. Si la base lève quand même une violation de l'index partiel, le service la convertit en `409`, sans cet identifiant (`Antenna … already has an active intervention.`) : la transaction a été annulée, il n'est plus connu. Seule une violation de cet index est convertie ; toute autre violation d'unicité reste une erreur `500`.
+
+- **La transaction PostgreSQL**, invalide après l'erreur, est annulée par `wrapInTransaction()` : la connexion, réutilisée d'une requête à l'autre en mode worker, repart propre.
+- **Le gestionnaire d'entités Doctrine**, fermé par l'échec du `flush()` (et par `wrapInTransaction()` sur toute exception), n'est plus utilisé dans la requête : la réponse est construite à partir de l'exception. Avant la requête suivante, le noyau remet les services à zéro (`services_resetter`), et DoctrineBundle recrée un gestionnaire fermé. C'est vrai aussi avec le mode worker de FrankenPHP, utilisé en développement comme en production.
 
 Aucun en-tête `Location` n'est renvoyé : l'énoncé ne prévoit pas de route de lecture d'une intervention seule, et la réponse contient déjà toute la ressource. Un `Location` pointant vers une URL inexistante serait une erreur ; ajouter une quatrième route sortirait du périmètre demandé.
 
@@ -198,18 +224,20 @@ Le corps contient toujours exactement ces quatre champs, plus `violations` pour 
 
 | Code | `type` (préfixe `https://api.example/errors/`) | `title` | Cas |
 |---|---|---|---|
-| `400` | `bad-request` | `Bad Request` | JSON malformé |
+| `400` | `bad-request` | `Bad Request` | JSON malformé, corps vide |
 | `401` | `unauthorized` | `Unauthorized` | Token absent ou invalide |
-| `404` | `not-found` | `Not Found` | Route inconnue, antenne ou intervention introuvable, identifiant qui n'est pas un UUID |
+| `404` | `not-found` | `Not Found` | Route inconnue, intervention introuvable, identifiant qui n'est pas un UUID |
+| `404` | `antenna-not-found` | `Antenna not found` | Antenne inexistante (erreur métier, levée par le service) |
 | `405` | `method-not-allowed` | `Method Not Allowed` | Méthode non prise en charge par la route (en-tête `Allow` conservé) |
 | `409` | `active-intervention-exists` | `Active intervention already exists` | Intervention active déjà existante sur l'antenne |
 | `409` | `intervention-already-closed` | `Intervention already closed` | Intervention déjà clôturée |
+| `415` | `unsupported-media-type` | `Unsupported Media Type` | Corps qui n'est pas en JSON |
 | `422` | `validation-failed` | `Validation Failed` | Données invalides, avec le détail champ par champ dans `violations` |
 | `500` | `internal-server-error` | `Internal Server Error` | Erreur inattendue |
 
 **Le champ `detail`.**
 
-- Pour les deux erreurs 409, il donne le message métier, avec les identifiants concernés.
+- Pour les erreurs métier (`antenna-not-found` et les deux 409), il donne le message métier, avec les identifiants concernés. Seul un 409 issu de la violation de l'index ne nomme pas l'intervention active, inconnue après l'annulation de la transaction.
 - Pour le 422, il reprend les violations sous la forme `champ: message`, une par ligne.
 - Dans tous les autres cas, il vaut le texte du statut (`Not Found`, `Internal Server Error`…). Les messages des exceptions techniques peuvent contenir des noms de classes, des URL ou des détails de base de données : ils ne sortent jamais de l'API.
 
@@ -299,15 +327,15 @@ curl -s -X PATCH "$API/interventions/$INTERVENTION_ID/close" -H "Authorization: 
 curl -s -X PATCH "$API/interventions/$INTERVENTION_ID/close" -H "Authorization: Bearer $TOKEN" | jq
 ```
 
-**Démonstration manuelle de la concurrence :** deux créations lancées en parallèle sur la même antenne `UP` donnent toujours un `201` et un `409`, jamais deux `201`.
+**Démonstration manuelle de la concurrence :** 25 créations lancées en parallèle sur la même antenne `UP` donnent toujours exactement un `201` et 24 `409`.
 
 ```bash
 ANTENNA_ID=$(curl -s "$API/antennas?status=UP&limit=1" | jq -r '.data[0].id')
-for i in 1 2; do
-  curl -s -o /dev/null -w "%{http_code}\n" -X POST "$API/antennas/$ANTENNA_ID/interventions" \
-    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-    -d '{"description": "Course", "technician_identity": "Tech '"$i"'", "priority": "MEDIUM"}' &
-done; wait
+seq 25 | xargs -P 25 -I{} curl -s -o /dev/null -w "%{http_code}\n" -X POST "$API/antennas/$ANTENNA_ID/interventions" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"description": "Course", "technician_identity": "Tech {}", "priority": "MEDIUM"}' | sort | uniq -c
+#       1 201
+#      24 409
 ```
 
 ---
@@ -338,16 +366,18 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 
 | Test | Vérifications |
 |---|---|
-| **Création nominale** *(exigé)* | `201`, corps de réponse contenant l'intervention et son `id`, antenne passée à `DOWN` en base |
-| **Double intervention active** *(exigé)* | `409` Problem Details, une seule intervention active en base, statut inchangé |
+| **Création nominale** *(exigé)* | `201`, corps exact contenant l'intervention et son `id`, `created_at` égal à l'heure de l'horloge figée, aucun en-tête `Location`, antenne passée à `DOWN` en base |
+| **Double intervention active** *(exigé)* | `409` Problem Details au corps exact, une seule intervention active en base et aucune nouvelle ligne, statut inchangé |
 | Garantie de la base | Une insertion SQL directe d'une seconde intervention active lève une violation de contrainte unique |
 | Clôture nominale | `200`, `ended_at` renseigné, antenne repassée à `UP` |
 | Double clôture | `409` |
-| Authentification | `401` sans token et avec un token invalide |
+| Authentification | De bout en bout sur la route de création : `401` sans token, avec `Bearer ` vide, avec le schéma `Basic` (`WWW-Authenticate: Bearer`) et avec un token inconnu (`Bearer error="invalid_token"`), au corps exact ; aucun cookie ; le token n'apparaît ni dans le corps ni dans les en-têtes. Un token valide atteint le contrôleur |
 | Gestionnaire de token | Token valide accepté, token inconnu refusé, jamais de token vide accepté même si `API_TOKENS` est vide ou mal formée, token absent du message et de la trace |
 | Règles d'accès | `GET`/`HEAD` publics sous `/api/`, toute autre méthode (y compris `PUT` et `DELETE`, sans route) exige un token ; pare-feu sans état |
-| Validation | `422` avec `violations` |
-| Ressource introuvable | `404` |
+| Validation de la création | Un test par cas : `description` vide ou faite d'espaces, `technician_identity` vide ou de 256 caractères (255 accepté), `priority` hors de l'enum ou en minuscules, mauvais type, `null`, champ manquant, `{}`, `[]`. `422` avec les chemins en snake_case, aucun nom de classe, rien d'écrit en base |
+| Corps de la création | `400` pour un JSON malformé et un corps vide (avec ou sans `Content-Type`) ; `415` pour `text/plain`, un formulaire ou l'absence de `Content-Type` |
+| Violation de l'index | Pendant le `flush()`, un écouteur insère une intervention active concurrente : la vraie violation de l'index PostgreSQL donne un `409` sans rien écrire. La requête suivante, sur le même noyau sans redémarrage (`disableReboot()`, comme dans la boucle du mode worker), crée normalement |
+| Ressource introuvable | Antenne inexistante : `404` `antenna-not-found` au corps exact. Identifiant qui n'est pas un UUID : `404` générique du routage, même sans token, et aucune requête SQL (compteur du profileur) |
 | Liste | Forme exacte d'un élément (snake_case, dates converties en UTC, `last_intervention` à `null` sans historique), filtres `city` et `status`, `meta`, page au-delà de la dernière, accès sans token |
 | Ordre de la liste | Parcours de toutes les pages sur des `created_at` identiques : aucun doublon, aucun oubli |
 | Dernière intervention | La plus récente ; à `created_at` égal, celle de plus grand `id`. Le test insère la plus récente en premier : sans `id DESC`, il échoue |
@@ -355,7 +385,14 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 | Validation de la liste | `422` pour `status=FOO`, `status=down`, `status=`, `city=`, `city` trop long, `limit=5000`, `limit=0`, `limit=abc`, `page=0` et une `page` qui ferait déborder l'offset ; aucun nom de classe dans la réponse |
 | Fumée | L'application démarre en environnement `test`, sur la base `_test`, dont le schéma vient des migrations |
 
-**Sur la concurrence réelle :** PHPUnit s'exécute dans un seul processus et ne peut pas reproduire deux requêtes réellement simultanées. Plutôt qu'un test fragile, le test « Garantie de la base » prouve que l'invariant tient quel que soit l'ordre d'arrivée des requêtes. La démonstration manuelle de la section 5 montre le comportement de bout en bout.
+**Transactions et DAMA.** Dans les tests, la transaction du service est imbriquée dans celle de DAMA, sous la forme d'un *savepoint*. Le verrou `FOR UPDATE`, l'annulation jusqu'au *savepoint* et la violation réelle de l'index s'y comportent comme en production. Trois comportements ne peuvent pas être testés dans un seul processus : l'attente d'une requête sur le verrou d'une autre, la visibilité d'une ligne validée par une autre transaction, et un vrai `COMMIT`. Ils sont prouvés par les expériences ci-dessous.
+
+**Sur la concurrence réelle :** PHPUnit s'exécute dans un seul processus et ne peut pas reproduire deux requêtes réellement simultanées. Le test « Garantie de la base » prouve que l'invariant tient quel que soit l'ordre d'arrivée des requêtes. Les expériences suivantes, menées sur le serveur de développement (FrankenPHP en mode worker), montrent le comportement de bout en bout :
+
+- **25 créations simultanées** sur une même antenne `UP` (commande de la section 5), répétées sur 5 antennes : chaque fois exactement un `201` et 24 `409`, une seule intervention active en base, l'antenne à `DOWN`. Les 24 refus viennent tous de la vérification sous verrou.
+- **Contre-épreuve sans le verrou** (retiré temporairement) : toujours un seul `201`, mais 1 puis 4 requêtes sur 25 ont passé la vérification en même temps qu'une autre, et c'est l'index qui les a refusées. Les requêtes se chevauchent donc réellement, et le verrou est bien ce qui les met en file.
+- **Insertion SQL directe**, dans une transaction `psql` laissée ouverte : elle n'échappe pas au verrou. La vérification de la clé étrangère verrouille la ligne de l'antenne (`FOR KEY SHARE`), ce qui est incompatible avec `FOR UPDATE` : la requête de l'API attend le `COMMIT`, puis sa vérification voit la ligne et renvoie le `409` avec son identifiant.
+- **Réouverture d'une intervention close** par un `UPDATE … SET ended_at = NULL`, laissé ouvert dans `psql` : cette écriture ne touche pas la clé étrangère et ne verrouille pas l'antenne. La requête de l'API passe la vérification, attend sur l'index jusqu'au `COMMIT` (4,9 s), puis reçoit le `409` issu de la violation de l'index. Les 50 requêtes suivantes, sur les workers, aboutissent normalement (`201` et `200`), sans aucune erreur dans les journaux.
 
 ---
 
@@ -479,6 +516,13 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Ordre de la liste | `created_at` puis `id`, croissants, avec l'index `(created_at, id)` : ordre total, première page lue sans tri, mêmes clés qu'une future pagination par curseur | `id` seul : ordre d'insertion, sans lien avec `created_at` quand les dates sont importées. Tri sans index : la première page sans filtre trie toute la table |
 | Liste en trois requêtes | Page (DQL), total (DQL, même filtrage que la page), dernières interventions (SQL natif `DISTINCT ON`), assemblées en PHP | Jointure sur la dernière intervention : sous-requête corrélée par antenne. Chargement paresseux : une requête par antenne (N+1) |
 | Validation des filtres | DTO et `#[MapQueryString]`, avec un `422` explicite (Symfony renvoie `404` par défaut) | Paramètres lus à la main dans la requête : validation dispersée, erreurs hors du format Problem Details |
+| Transaction de la création | `wrapInTransaction()` : verrou, vérification, insertion, `flush()` et `COMMIT`. Sur exception, annulation et fermeture du gestionnaire d'entités, recréé avant la requête suivante par la remise à zéro des services | Transaction gérée à la main pour garder le gestionnaire ouvert sur les erreurs métier : plus de code pour un gestionnaire que la requête n'utilise plus, et qu'un `flush()` en échec fermerait de toute façon |
+| Violation de l'index | Convertie en `409` seulement si elle vient de `uniq_active_intervention_per_antenna` | Toute `UniqueConstraintViolationException` en `409` : une autre contrainte d'unicité serait masquée en conflit métier |
+| Validation du corps | DTO et `#[MapRequestPayload(acceptFormat: 'json')]` ; argument facultatif pour qu'un corps vide donne `400` ; `priority` validé comme chaîne puis converti ; `NotBlank` appliqué après suppression des espaces, valeurs enregistrées telles qu'envoyées | Formulaires acceptés : second format d'entrée non documenté. Corps vide laissé à Symfony : `422` sans `violations`. Enum désérialisé directement : message trompeur contenant le nom de la classe PHP |
+| Noms des champs | Convertisseur `camel_case_to_snake_case` du Serializer, global : snake_case dans l'API, camelCase en PHP, y compris dans les chemins des violations | `#[SerializedName]` sur chaque propriété : les erreurs de type garderaient le nom PHP (`technicianIdentity`) |
+| Identifiant d'antenne | Exigence `Requirement::UUID` sur la route : `404` du routage, avant l'authentification et sans requête SQL | Laisser le résolveur d'UUID rejeter l'identifiant : l'URL malformée passerait le pare-feu, et une requête sans token recevrait `401` au lieu de `404` |
+| Heure de création | `ClockInterface` (symfony/clock) injectée, figée par `mockTime()` dans les tests | `new DateTimeImmutable()` dans le service : tests non déterministes |
+| DTO | Exclus de l'enregistrement automatique des services | Laissés dans `App\` : Symfony tente de les construire comme services et échoue sur leurs arguments `string` |
 | Index partiel | Déclaré dans le mapping (`where`) | Filtre de schéma : Doctrine ignorerait l'index au lieu de le connaître |
 | Immuabilité des entités | Aucun setter ; `readonly` sur les chaînes, les enums et la relation, pas sur l'`id` ni sur `created_at` | `readonly` partout : Doctrine compare une propriété `readonly` à l'identique (`!==`) et refuse de réhydrater un objet égal mais distinct (`Uuid`, `DateTimeImmutable`), ce qui casse le chargement paresseux et `refresh()` |
 | Factories et fixtures | Foundry et DoctrineFixturesBundle, dans `src/Factory` et `src/DataFixtures`. Ces dossiers sont exclus du chargement automatique des services, et les fixtures ne sont déclarées qu'en `dev` et en `test` : le conteneur de production ne charge jamais ces classes, qui dépendent de paquets absents d'un `composer install --no-dev` | Dans `tests/` : les fixtures du code applicatif dépendraient de l'espace de noms des tests, que l'image de production n'embarque pas |
@@ -488,7 +532,7 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Clôture | `PATCH /close`, `ended_at` fixé par le serveur | `PATCH` générique avec `ended_at` dans le corps : le client pourrait choisir l'heure de fin |
 | Erreurs | RFC 9457 Problem Details ; 409 pour les conflits d'état | Format maison : non standard |
 | Rendu des erreurs | Écouteur `kernel.exception` limité à `/api`, à la priorité **-1** : après l'écouteur d'exceptions du pare-feu Security (1) et la journalisation de Symfony (0), qui voient toujours l'exception, et avant le rendu par défaut (-128). Il délègue le corps au `ProblemNormalizer` du Serializer (violations comprises) et ne remplace que le `type`. Corps identique en dev et en prod (`debug: false` imposé) | Priorité positive : fournir une réponse arrête la propagation, les 500 ne seraient plus journalisés et Security ne verrait plus ses exceptions. JSON écrit à la main : on réécrirait ce que Symfony fournit déjà. Corps dépendant de `APP_DEBUG` : les tests (en debug) ne verraient pas ce que reçoit la prod |
-| Codes des erreurs métier | Les exceptions métier ne connaissent pas HTTP : leur 409, leur `type` et leur `title` sont attribués par l'écouteur. `framework.exceptions` les journalise au niveau `info` | Attribut `#[WithHttpStatus]` sur l'exception : le domaine dépendrait de HttpKernel. Sans niveau de journal dédié, chaque 409 serait journalisé en `CRITICAL` comme une exception non gérée |
+| Codes des erreurs métier | Les exceptions métier ne connaissent pas HTTP : leur statut (404 ou 409), leur `type` et leur `title` sont attribués par `ProblemDetailsFactory`, et leur `detail` donne le message métier. Le `404` générique reste réservé aux erreurs techniques (route inconnue, identifiant malformé). `framework.exceptions` les journalise au niveau `info` | Attribut `#[WithHttpStatus]` sur l'exception : le domaine dépendrait de HttpKernel. Sans niveau de journal dédié, chaque 409 serait journalisé en `CRITICAL` comme une exception non gérée |
 | Pagination | `page` / `limit` (max 200) | Pagination par curseur : plus performante sur les pages lointaines, mais moins simple à consommer (voir section 10) |
 | Authentification | Bearer Token opaque, tokens en variable d'environnement, vérifiés par l'authentificateur `access_token` natif de Symfony | Basic Auth : mot de passe envoyé à chaque requête. JWT : surdimensionné pour une API entre machines |
 | Règles d'accès | Interdit sauf autorisation explicite : `GET` et `HEAD` sont publics sous `/api/`, toute autre méthode exige un token. Toute route d'écriture, présente ou future, est protégée sans liste à maintenir | Lister `POST` et `PATCH` : une future route `PUT` ou `DELETE` serait publique par oubli |
