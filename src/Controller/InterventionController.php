@@ -8,6 +8,7 @@ use App\Dto\CreateInterventionRequest;
 use App\Http\ResourcePresenter;
 use App\Service\InterventionService;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\HttpKernel\Attribute\MapRequestPayload;
@@ -36,5 +37,16 @@ final readonly class InterventionController
         $intervention = $this->interventions->create($antennaId, $request ?? throw new BadRequestHttpException());
 
         return new JsonResponse($this->presenter->intervention($intervention), Response::HTTP_CREATED);
+    }
+
+    #[Route('/api/interventions/{id}/close', name: 'api_interventions_close', requirements: ['id' => Requirement::UUID], methods: ['PATCH'])]
+    public function close(Uuid $id, Request $request): JsonResponse
+    {
+        // The server sets ended_at: any body, even {}, is refused rather than silently ignored
+        if ('' !== $request->getContent()) {
+            throw new BadRequestHttpException();
+        }
+
+        return new JsonResponse($this->presenter->intervention($this->interventions->close($id)));
     }
 }

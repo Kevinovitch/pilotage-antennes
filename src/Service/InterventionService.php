@@ -9,6 +9,8 @@ use App\Entity\Antenna;
 use App\Entity\Intervention;
 use App\Exception\ActiveInterventionExistsException;
 use App\Exception\AntennaNotFoundException;
+use App\Exception\InterventionAlreadyClosedException;
+use App\Exception\InterventionNotFoundException;
 use App\Repository\InterventionRepository;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\LockMode;
@@ -67,5 +69,29 @@ final readonly class InterventionService
 
             throw new ActiveInterventionExistsException($antennaId, null, $exception);
         }
+    }
+
+    /**
+     * @throws InterventionNotFoundException
+     * @throws InterventionAlreadyClosedException
+     */
+    public function close(Uuid $interventionId): Intervention
+    {
+        return $this->entityManager->wrapInTransaction(function () use ($interventionId): Intervention {
+            // Read without lock, only to find the antenna, which never changes: its state may already be stale
+            $intervention = $this->entityManager->find(Intervention::class, $interventionId)
+                ?? throw new InterventionNotFoundException($interventionId);
+
+            // SELECT … FOR UPDATE on the antenna, as in create(): both operations take the same lock first,
+            // so a creation and a closure on the same antenna run one at a time, without deadlock
+            $this->entityManager->refresh($intervention->getAntenna(), LockMode::PESSIMISTIC_WRITE);
+            // Re-read once the lock is held: sees an ended_at committed by the previous holder
+            $this->entityManager->refresh($intervention);
+
+            // Throws if already closed; otherwise sets the antenna UP, in the same transaction
+            $intervention->close($this->clock->now());
+
+            return $intervention;
+        });
     }
 }
