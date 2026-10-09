@@ -1,0 +1,695 @@
+{
+    "openapi": "3.1.0",
+    "info": {
+        "title": "Pilotage des antennes",
+        "description": "API de pilotage du statut des antennes du r\u00e9seau mobile.\n\nLes routes d'\u00e9criture exigent un en-t\u00eate `Authorization: Bearer <token>` : bouton \u00ab Authorize \u00bb.\nToutes les erreurs suivent la RFC 9457 (`application/problem+json`).\n",
+        "version": "1.0.0"
+    },
+    "paths": {
+        "/api/antennas": {
+            "get": {
+                "summary": "Lister les antennes avec leur derni\u00e8re intervention",
+                "operationId": "get_api_antennas_list",
+                "parameters": [
+                    {
+                        "name": "city",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "default": null,
+                            "maxLength": 100
+                        }
+                    },
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "default": null,
+                            "enum": [
+                                "UP",
+                                "DOWN"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "default": 1,
+                            "maximum": 46116860184273879,
+                            "minimum": 1
+                        }
+                    },
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "default": 50,
+                            "maximum": 200,
+                            "minimum": 1
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Page d'antennes filtr\u00e9e",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/AntennaList"
+                                },
+                                "example": {
+                                    "data": [
+                                        {
+                                            "id": "0192f3a1-7c2e-7b4a-9f10-3d5e8a6b2c41",
+                                            "name": "LYO-PART-0042",
+                                            "city": "Lyon",
+                                            "status": "DOWN",
+                                            "created_at": "2026-09-14T08:12:00+00:00",
+                                            "last_intervention": {
+                                                "id": "0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10",
+                                                "description": "Remplacement du module radio",
+                                                "technician_identity": "Camille Martin",
+                                                "priority": "HIGH",
+                                                "created_at": "2026-10-07T09:30:00+00:00",
+                                                "ended_at": null
+                                            }
+                                        }
+                                    ],
+                                    "meta": {
+                                        "page": 1,
+                                        "limit": 50,
+                                        "total": 1284,
+                                        "total_pages": 26
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Filtre ou pagination invalide",
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProblemDetails"
+                                },
+                                "example": {
+                                    "type": "https://api.example/errors/validation-failed",
+                                    "title": "Validation Failed",
+                                    "status": 422,
+                                    "detail": "status: The value you selected is not a valid choice.",
+                                    "violations": [
+                                        {
+                                            "propertyPath": "status",
+                                            "title": "The value you selected is not a valid choice."
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/antennas/{antennaId}/interventions": {
+            "post": {
+                "summary": "Cr\u00e9er une intervention et passer l'antenne \u00e0 DOWN",
+                "operationId": "post_api_interventions_create",
+                "parameters": [
+                    {
+                        "name": "antennaId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[13-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CreateInterventionRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Intervention cr\u00e9\u00e9e ; son `id` sert \u00e0 la cl\u00f4ture. Aucun en-t\u00eate `Location`.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Intervention"
+                                },
+                                "example": {
+                                    "id": "0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10",
+                                    "description": "Remplacement du module radio",
+                                    "technician_identity": "Camille Martin",
+                                    "priority": "HIGH",
+                                    "created_at": "2026-10-07T09:30:00+00:00",
+                                    "ended_at": null
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "$ref": "#/components/responses/BadRequest",
+                        "description": "Corps vide ou JSON malform\u00e9"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "404": {
+                        "description": "Antenne inexistante, ou identifiant qui n'est pas un UUID (rejet\u00e9 avant l'authentification)",
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProblemDetails"
+                                },
+                                "examples": {
+                                    "antenna_not_found": {
+                                        "summary": "Antenne inexistante",
+                                        "value": {
+                                            "type": "https://api.example/errors/antenna-not-found",
+                                            "title": "Antenna not found",
+                                            "status": 404,
+                                            "detail": "Antenna 0192f3a1-7c2e-7b4a-9f10-3d5e8a6b2c41 not found."
+                                        }
+                                    },
+                                    "not_a_uuid": {
+                                        "summary": "Identifiant qui n'est pas un UUID",
+                                        "value": {
+                                            "type": "https://api.example/errors/not-found",
+                                            "title": "Not Found",
+                                            "status": 404,
+                                            "detail": "Not Found"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "L'antenne a d\u00e9j\u00e0 une intervention active ; rien n'est modifi\u00e9",
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProblemDetails"
+                                },
+                                "examples": {
+                                    "active_intervention_exists": {
+                                        "summary": "Intervention active d\u00e9j\u00e0 existante",
+                                        "value": {
+                                            "type": "https://api.example/errors/active-intervention-exists",
+                                            "title": "Active intervention already exists",
+                                            "status": 409,
+                                            "detail": "Antenna 0192f3a1-7c2e-7b4a-9f10-3d5e8a6b2c41 already has an active intervention (0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10)."
+                                        }
+                                    },
+                                    "unique_index_violation": {
+                                        "summary": "Doublon arr\u00eat\u00e9 par l'index unique partiel : intervention active inconnue apr\u00e8s l'annulation",
+                                        "value": {
+                                            "type": "https://api.example/errors/active-intervention-exists",
+                                            "title": "Active intervention already exists",
+                                            "status": 409,
+                                            "detail": "Antenna 0192f3a1-7c2e-7b4a-9f10-3d5e8a6b2c41 already has an active intervention."
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "415": {
+                        "description": "Corps non vide qui n'est pas d\u00e9clar\u00e9 en JSON (`text/plain`, formulaire, `Content-Type` absent)",
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProblemDetails"
+                                },
+                                "example": {
+                                    "type": "https://api.example/errors/unsupported-media-type",
+                                    "title": "Unsupported Media Type",
+                                    "status": 415,
+                                    "detail": "Unsupported Media Type"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Champ manquant, de mauvais type ou invalide : une entr\u00e9e par champ dans `violations`",
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProblemDetails"
+                                },
+                                "example": {
+                                    "type": "https://api.example/errors/validation-failed",
+                                    "title": "Validation Failed",
+                                    "status": 422,
+                                    "detail": "priority: The value you selected is not a valid choice.",
+                                    "violations": [
+                                        {
+                                            "propertyPath": "priority",
+                                            "title": "The value you selected is not a valid choice."
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/api/interventions/{id}/close": {
+            "patch": {
+                "summary": "Cl\u00f4turer une intervention et repasser l'antenne \u00e0 UP",
+                "operationId": "patch_api_interventions_close",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[13-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Intervention cl\u00f4tur\u00e9e ; `ended_at` est fix\u00e9 par le serveur",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Intervention"
+                                },
+                                "example": {
+                                    "id": "0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10",
+                                    "description": "Remplacement du module radio",
+                                    "technician_identity": "Camille Martin",
+                                    "priority": "HIGH",
+                                    "created_at": "2026-10-07T09:30:00+00:00",
+                                    "ended_at": "2026-10-07T11:45:00+00:00"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "$ref": "#/components/responses/BadRequest",
+                        "description": "Corps non vide : la cl\u00f4ture n'en accepte aucun, `{}` compris"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "404": {
+                        "description": "Intervention inexistante, ou identifiant qui n'est pas un UUID (rejet\u00e9 avant l'authentification)",
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProblemDetails"
+                                },
+                                "examples": {
+                                    "intervention_not_found": {
+                                        "summary": "Intervention inexistante",
+                                        "value": {
+                                            "type": "https://api.example/errors/intervention-not-found",
+                                            "title": "Intervention not found",
+                                            "status": 404,
+                                            "detail": "Intervention 0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10 not found."
+                                        }
+                                    },
+                                    "not_a_uuid": {
+                                        "summary": "Identifiant qui n'est pas un UUID",
+                                        "value": {
+                                            "type": "https://api.example/errors/not-found",
+                                            "title": "Not Found",
+                                            "status": 404,
+                                            "detail": "Not Found"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Intervention d\u00e9j\u00e0 cl\u00f4tur\u00e9e ; rien n'est modifi\u00e9",
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProblemDetails"
+                                },
+                                "example": {
+                                    "type": "https://api.example/errors/intervention-already-closed",
+                                    "title": "Intervention already closed",
+                                    "status": 409,
+                                    "detail": "Intervention 0192f4b7-1a9d-7e33-8c02-5f7a1b9e4d10 is already closed."
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        }
+    },
+    "components": {
+        "schemas": {
+            "AntennaStatus": {
+                "type": "string",
+                "enum": [
+                    "UP",
+                    "DOWN"
+                ]
+            },
+            "InterventionPriority": {
+                "type": "string",
+                "enum": [
+                    "LOW",
+                    "MEDIUM",
+                    "HIGH"
+                ]
+            },
+            "Antenna": {
+                "required": [
+                    "id",
+                    "name",
+                    "city",
+                    "status",
+                    "created_at",
+                    "last_intervention"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "format": "uuid"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "city": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "$ref": "#/components/schemas/AntennaStatus"
+                    },
+                    "created_at": {
+                        "description": "En UTC",
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "last_intervention": {
+                        "description": "Intervention la plus r\u00e9cente, active si `ended_at` vaut `null` ; `null` sans historique",
+                        "oneOf": [
+                            {
+                                "$ref": "#/components/schemas/Intervention"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    }
+                },
+                "type": "object",
+                "additionalProperties": false
+            },
+            "Intervention": {
+                "required": [
+                    "id",
+                    "description",
+                    "technician_identity",
+                    "priority",
+                    "created_at",
+                    "ended_at"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "format": "uuid"
+                    },
+                    "description": {
+                        "type": "string"
+                    },
+                    "technician_identity": {
+                        "type": "string"
+                    },
+                    "priority": {
+                        "$ref": "#/components/schemas/InterventionPriority"
+                    },
+                    "created_at": {
+                        "description": "Fix\u00e9e par le serveur, en UTC",
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "ended_at": {
+                        "description": "Fix\u00e9e par le serveur \u00e0 la cl\u00f4ture, en UTC ; `null` tant que l'intervention est active",
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "format": "date-time"
+                    }
+                },
+                "type": "object",
+                "additionalProperties": false
+            },
+            "AntennaList": {
+                "required": [
+                    "data",
+                    "meta"
+                ],
+                "properties": {
+                    "data": {
+                        "description": "Antennes tri\u00e9es par `created_at` puis par `id`, croissants",
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/Antenna"
+                        }
+                    },
+                    "meta": {
+                        "required": [
+                            "page",
+                            "limit",
+                            "total",
+                            "total_pages"
+                        ],
+                        "properties": {
+                            "page": {
+                                "description": "Page demand\u00e9e",
+                                "type": "integer"
+                            },
+                            "limit": {
+                                "description": "Taille de page demand\u00e9e",
+                                "type": "integer"
+                            },
+                            "total": {
+                                "description": "Nombre d'antennes correspondant aux filtres",
+                                "type": "integer"
+                            },
+                            "total_pages": {
+                                "description": "`ceil(total / limit)` ; une page au-del\u00e0 renvoie `data: []`",
+                                "type": "integer"
+                            }
+                        },
+                        "type": "object",
+                        "additionalProperties": false
+                    }
+                },
+                "type": "object",
+                "additionalProperties": false
+            },
+            "ProblemDetails": {
+                "description": "Erreur au format RFC 9457. `violations` n'est pr\u00e9sent que pour le 422.",
+                "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail"
+                ],
+                "properties": {
+                    "type": {
+                        "type": "string",
+                        "format": "uri"
+                    },
+                    "title": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "integer"
+                    },
+                    "detail": {
+                        "description": "Message m\u00e9tier pour les erreurs m\u00e9tier, texte du statut sinon",
+                        "type": "string"
+                    },
+                    "violations": {
+                        "description": "Une entr\u00e9e par champ invalide (422 uniquement)",
+                        "type": "array",
+                        "items": {
+                            "required": [
+                                "propertyPath",
+                                "title"
+                            ],
+                            "properties": {
+                                "propertyPath": {
+                                    "description": "Nom du champ dans l'API, en snake_case",
+                                    "type": "string"
+                                },
+                                "title": {
+                                    "type": "string"
+                                }
+                            },
+                            "type": "object",
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "type": "object",
+                "additionalProperties": false
+            },
+            "ListAntennasQuery": {
+                "properties": {
+                    "city": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "default": null,
+                        "maxLength": 100
+                    },
+                    "status": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "default": null,
+                        "enum": [
+                            "UP",
+                            "DOWN"
+                        ]
+                    },
+                    "page": {
+                        "type": "integer",
+                        "default": 1,
+                        "maximum": 46116860184273879,
+                        "minimum": 1
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "default": 50,
+                        "maximum": 200,
+                        "minimum": 1
+                    }
+                },
+                "type": "object"
+            },
+            "CreateInterventionRequest": {
+                "required": [
+                    "description",
+                    "technician_identity",
+                    "priority"
+                ],
+                "properties": {
+                    "description": {
+                        "type": "string"
+                    },
+                    "technician_identity": {
+                        "type": "string",
+                        "maxLength": 255
+                    },
+                    "priority": {
+                        "type": "string",
+                        "enum": [
+                            "LOW",
+                            "MEDIUM",
+                            "HIGH"
+                        ]
+                    }
+                },
+                "type": "object"
+            }
+        },
+        "responses": {
+            "BadRequest": {
+                "description": "Requ\u00eate mal form\u00e9e",
+                "content": {
+                    "application/problem+json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/ProblemDetails"
+                        },
+                        "example": {
+                            "type": "https://api.example/errors/bad-request",
+                            "title": "Bad Request",
+                            "status": 400,
+                            "detail": "Bad Request"
+                        }
+                    }
+                }
+            },
+            "Unauthorized": {
+                "description": "Token absent, mal form\u00e9 ou invalide (m\u00eame corps ; seul `WWW-Authenticate` diff\u00e8re, RFC 6750)",
+                "headers": {
+                    "WWW-Authenticate": {
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        },
+                        "examples": {
+                            "missing_token": {
+                                "summary": "Token absent ou en-t\u00eate mal form\u00e9",
+                                "value": "Bearer"
+                            },
+                            "invalid_token": {
+                                "summary": "Token inconnu",
+                                "value": "Bearer error=\"invalid_token\""
+                            }
+                        }
+                    }
+                },
+                "content": {
+                    "application/problem+json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/ProblemDetails"
+                        },
+                        "example": {
+                            "type": "https://api.example/errors/unauthorized",
+                            "title": "Unauthorized",
+                            "status": 401,
+                            "detail": "Unauthorized"
+                        }
+                    }
+                }
+            }
+        },
+        "securitySchemes": {
+            "bearerAuth": {
+                "type": "http",
+                "description": "Token opaque, parmi les valeurs de la variable d'environnement `API_TOKENS`",
+                "scheme": "bearer"
+            }
+        }
+    }
+}
