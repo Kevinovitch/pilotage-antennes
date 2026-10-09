@@ -80,7 +80,7 @@ symfony serve
 | Variable | Rôle | Valeur de développement |
 |---|---|---|
 | `DATABASE_URL` | Connexion PostgreSQL | Pointe vers le service `database` |
-| `API_TOKENS` | Tokens acceptés pour les routes d'écriture, séparés par des virgules | `dev-token-change-me` |
+| `API_TOKENS` | Tokens acceptés pour les routes d'écriture, séparés par des virgules. Les espaces autour de chaque token sont ignorés, et les entrées vides écartées : un token vide n'est jamais accepté | `dev-token-change-me` |
 
 Les valeurs du fichier `.env` versionné sont **uniquement des valeurs de développement**. En production, elles sont remplacées par de vraies variables d'environnement ou par les secrets Symfony (`secrets:set`). Aucun vrai secret n'est commité.
 
@@ -98,7 +98,16 @@ Les valeurs du fichier `.env` versionné sont **uniquement des valeurs de dével
 
 ### Authentification
 
-Les routes d'écriture exigent un en-tête `Authorization: Bearer <token>` (RFC 6750). Un token absent ou invalide renvoie **401**, avec l'en-tête `WWW-Authenticate: Bearer`. La liste reste publique : seule l'écriture est protégée, comme demandé.
+Les routes d'écriture exigent un en-tête `Authorization: Bearer <token>` (RFC 6750). La liste, la documentation et la page de supervision restent publiques : seule l'écriture est protégée, comme demandé.
+
+Un token absent ou invalide renvoie **401**, avec le même corps Problem Details (`type` `https://api.example/errors/unauthorized`, `title` et `detail` `Unauthorized`). Seul l'en-tête `WWW-Authenticate` diffère, comme le prévoit la RFC 6750 :
+
+| Cas | `WWW-Authenticate` |
+|---|---|
+| Token absent, ou en-tête `Authorization` mal formé | `Bearer` |
+| Token qui ne correspond à aucune valeur de `API_TOKENS` | `Bearer error="invalid_token"` |
+
+Le pare-feu de `/api/` est **sans état** : aucune session et aucun cookie, le token est vérifié à chaque requête. Les tokens sont comparés avec `hash_equals()`, en temps constant. Ils n'apparaissent ni dans les messages d'erreur ni dans les journaux : ils sont marqués `#[\SensitiveParameter]`, ce qui les masque aussi dans les traces d'exception.
 
 ### Liste des antennes
 
@@ -319,6 +328,8 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 | Clôture nominale | `200`, `ended_at` renseigné, antenne repassée à `UP` |
 | Double clôture | `409` |
 | Authentification | `401` sans token et avec un token invalide |
+| Gestionnaire de token | Token valide accepté, token inconnu refusé, jamais de token vide accepté même si `API_TOKENS` est vide ou mal formée, token absent du message et de la trace |
+| Règles d'accès | `GET`/`HEAD` publics sous `/api/`, toute autre méthode (y compris `PUT` et `DELETE`, sans route) exige un token ; pare-feu sans état |
 | Validation | `422` avec `violations` |
 | Ressource introuvable | `404` |
 | Liste | Filtres `city` et `status`, `last_intervention`, pagination |
@@ -422,7 +433,9 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Rendu des erreurs | Écouteur `kernel.exception` limité à `/api`, à la priorité **-1** : après l'écouteur d'exceptions du pare-feu Security (1) et la journalisation de Symfony (0), qui voient toujours l'exception, et avant le rendu par défaut (-128). Il délègue le corps au `ProblemNormalizer` du Serializer (violations comprises) et ne remplace que le `type`. Corps identique en dev et en prod (`debug: false` imposé) | Priorité positive : fournir une réponse arrête la propagation, les 500 ne seraient plus journalisés et Security ne verrait plus ses exceptions. JSON écrit à la main : on réécrirait ce que Symfony fournit déjà. Corps dépendant de `APP_DEBUG` : les tests (en debug) ne verraient pas ce que reçoit la prod |
 | Codes des erreurs métier | Les exceptions métier ne connaissent pas HTTP : leur 409, leur `type` et leur `title` sont attribués par l'écouteur. `framework.exceptions` les journalise au niveau `info` | Attribut `#[WithHttpStatus]` sur l'exception : le domaine dépendrait de HttpKernel. Sans niveau de journal dédié, chaque 409 serait journalisé en `CRITICAL` comme une exception non gérée |
 | Pagination | `page` / `limit` (max 200) | Pagination par curseur : plus performante sur les pages lointaines, mais moins simple à consommer (voir section 10) |
-| Authentification | Bearer Token opaque, tokens en variable d'environnement | Basic Auth : mot de passe envoyé à chaque requête. JWT : surdimensionné pour une API entre machines |
+| Authentification | Bearer Token opaque, tokens en variable d'environnement, vérifiés par l'authentificateur `access_token` natif de Symfony | Basic Auth : mot de passe envoyé à chaque requête. JWT : surdimensionné pour une API entre machines |
+| Règles d'accès | Interdit sauf autorisation explicite : `GET` et `HEAD` sont publics sous `/api/`, toute autre méthode exige un token. Toute route d'écriture, présente ou future, est protégée sans liste à maintenir | Lister `POST` et `PATCH` : une future route `PUT` ou `DELETE` serait publique par oubli |
+| Réponse 401 | Un seul service (`UnauthorizedResponder`) sert de point d'entrée (token absent) et de gestionnaire d'échec (token invalide), et passe par `ProblemDetailsFactory`, comme l'écouteur d'erreurs. Le 401 ne passe pas par cet écouteur : Security fournit la réponse lui-même | Réponse construite dans chaque classe : le format serait dupliqué et finirait par diverger |
 | Documentation | OpenAPI générée depuis le code (NelmioApiDocBundle) | Markdown seul ou YAML écrit à la main : dérive inévitable par rapport au code |
 | Tests | PHPUnit sur PostgreSQL réel | SQLite : ne supporte ni `SELECT … FOR UPDATE`, ni `DISTINCT ON`, ni `timestamptz` ; on testerait une autre application |
 | Frontend | Twig + `fetch` natif + Bootstrap via AssetMapper | Tailwind ou Webpack Encore : étape de build inutile pour une page unique |
