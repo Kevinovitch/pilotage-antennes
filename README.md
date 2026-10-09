@@ -301,6 +301,8 @@ Cette commande enchaîne :
 
 La commande s'arrête au premier outil en échec, avec un code de sortie non nul.
 
+**Cache de production.** Sans débogage, Symfony ne recompile jamais le conteneur : un cache `prod` construit avant l'ajout de l'écouteur d'erreurs le laisse de côté, et un 500 sort alors au format par défaut, message interne compris (reproduit, puis corrigé par `cache:clear --env=prod`). Tout déploiement doit donc reconstruire le cache, comme le fait l'image de production.
+
 **Isolation de la base de test.**
 
 - La base `_test` est supprimée, recréée puis migrée à chaque `make test`. Chaque commande console reçoit à la fois `APP_ENV=test` et `--env=test` : la suppression ne peut pas viser la base de développement, même si le conteneur définit `APP_ENV=dev`.
@@ -438,6 +440,6 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 - **Pagination par curseur (keyset)** sur `(created_at, id)` : le décompte `total` et les pages lointaines deviennent coûteux à très grande échelle.
 - **Recherche par ville :** le filtre `city` est une égalité stricte ; une recherche insensible à la casse ou partielle demanderait un index adapté (`citext` ou `pg_trgm`).
 - **Historique des interventions** d'une antenne : route `GET /api/antennas/{id}/interventions`, non demandée.
-- **Observabilité :** Monolog avec des logs JSON et des traces complètes (l'enregistreur par défaut de Symfony n'écrit que la classe, le message, le fichier et la ligne de l'exception), logs structurés des transitions de statut, métriques et limitation de débit (rate limiting) sur les routes d'écriture.
+- **Observabilité :** Monolog avec des logs JSON et des traces complètes (l'enregistreur par défaut de Symfony n'écrit que la classe, le message, le fichier et la ligne de l'exception), configuré pour ne plus remonter les 404 comme des erreurs (option `excluded_http_codes` du gestionnaire `fingers_crossed`), logs structurés des transitions de statut, métriques et limitation de débit (rate limiting) sur les routes d'écriture.
 - **Interface :** création d'intervention depuis la page et rafraîchissement automatique, hors du budget de 45 minutes.
 - **FrankenPHP 1.13 :** passer à cette version dès que le modèle symfony-docker sera compatible avec Mercure 1.0.
