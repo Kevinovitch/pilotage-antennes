@@ -21,3 +21,6 @@ when@test:
         test: true
         session:
             storage_factory_id: session.storage.factory.mock_file
+        # Off by default; a test turns it on with $client->enableProfiler() to count SQL queries
+        profiler:
+            collect: false
