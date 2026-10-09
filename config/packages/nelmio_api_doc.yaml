@@ -1,11 +1,125 @@
 nelmio_api_doc:
     html_config:
-        # The default, cdn, loads Swagger UI from jsDelivr: served from public/bundles/ instead
+        # The default, cdn, loads Swagger UI from jsDelivr: served by the application (AssetMapper) instead
         assets_mode: bundle
+    # The enum values come from the PHP enums, not from a copy in this file
+    models:
+        names:
+            - { alias: AntennaStatus, type: App\Enum\AntennaStatus }
+            - { alias: InterventionPriority, type: App\Enum\InterventionPriority }
     documentation:
+        openapi: 3.1.0
         info:
             title: Pilotage des antennes
+            description: |
+                API de pilotage du statut des antennes du réseau mobile.
+
+                Les routes d'écriture exigent un en-tête `Authorization: Bearer <token>` : bouton « Authorize ».
+                Toutes les erreurs suivent la RFC 9457 (`application/problem+json`).
             version: 1.0.0
+        components:
+            securitySchemes:
+                bearerAuth:
+                    type: http
+                    scheme: bearer
+                    description: Token opaque, parmi les valeurs de la variable d'environnement `API_TOKENS`
+            schemas:
+                Antenna:
+                    type: object
+                    additionalProperties: false
+                    required: [id, name, city, status, created_at, last_intervention]
+                    properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                        city: { type: string }
+                        status: { $ref: '#/components/schemas/AntennaStatus' }
+                        created_at: { type: string, format: date-time, description: 'En UTC' }
+                        last_intervention:
+                            description: Intervention la plus récente, active si `ended_at` vaut `null` ; `null` sans historique
+                            oneOf:
+                                - $ref: '#/components/schemas/Intervention'
+                                - type: 'null'
+                Intervention:
+                    type: object
+                    additionalProperties: false
+                    required: [id, description, technician_identity, priority, created_at, ended_at]
+                    properties:
+                        id: { type: string, format: uuid }
+                        description: { type: string }
+                        technician_identity: { type: string }
+                        priority: { $ref: '#/components/schemas/InterventionPriority' }
+                        created_at: { type: string, format: date-time, description: 'Fixée par le serveur, en UTC' }
+                        ended_at: { type: [string, 'null'], format: date-time, description: 'Fixée par le serveur à la clôture, en UTC ; `null` tant que l''intervention est active' }
+                AntennaList:
+                    type: object
+                    additionalProperties: false
+                    required: [data, meta]
+                    properties:
+                        data:
+                            type: array
+                            description: Antennes triées par `created_at` puis par `id`, croissants
+                            items: { $ref: '#/components/schemas/Antenna' }
+                        meta:
+                            type: object
+                            additionalProperties: false
+                            required: [page, limit, total, total_pages]
+                            properties:
+                                page: { type: integer, description: 'Page demandée' }
+                                limit: { type: integer, description: 'Taille de page demandée' }
+                                total: { type: integer, description: 'Nombre d''antennes correspondant aux filtres' }
+                                total_pages: { type: integer, description: '`ceil(total / limit)` ; une page au-delà renvoie `data: []`' }
+                ProblemDetails:
+                    type: object
+                    description: Erreur au format RFC 9457. `violations` n'est présent que pour le 422.
+                    additionalProperties: false
+                    required: [type, title, status, detail]
+                    properties:
+                        type: { type: string, format: uri }
+                        title: { type: string }
+                        status: { type: integer }
+                        detail: { type: string, description: 'Message métier pour les erreurs métier, texte du statut sinon' }
+                        violations:
+                            type: array
+                            description: Une entrée par champ invalide (422 uniquement)
+                            items:
+                                type: object
+                                additionalProperties: false
+                                required: [propertyPath, title]
+                                properties:
+                                    propertyPath: { type: string, description: 'Nom du champ dans l''API, en snake_case' }
+                                    title: { type: string }
+            responses:
+                BadRequest:
+                    description: Requête mal formée
+                    content:
+                        application/problem+json:
+                            schema: { $ref: '#/components/schemas/ProblemDetails' }
+                            example:
+                                type: https://api.example/errors/bad-request
+                                title: Bad Request
+                                status: 400
+                                detail: Bad Request
+                Unauthorized:
+                    description: Token absent, mal formé ou invalide (même corps ; seul `WWW-Authenticate` diffère, RFC 6750)
+                    headers:
+                        WWW-Authenticate:
+                            required: true
+                            schema: { type: string }
+                            examples:
+                                missing_token:
+                                    summary: Token absent ou en-tête mal formé
+                                    value: Bearer
+                                invalid_token:
+                                    summary: Token inconnu
+                                    value: Bearer error="invalid_token"
+                    content:
+                        application/problem+json:
+                            schema: { $ref: '#/components/schemas/ProblemDetails' }
+                            example:
+                                type: https://api.example/errors/unauthorized
+                                title: Unauthorized
+                                status: 401
+                                detail: Unauthorized
     areas:
         default:
             # The documentation routes are not part of the API they describe
