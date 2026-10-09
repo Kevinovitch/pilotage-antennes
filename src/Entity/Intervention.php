@@ -5,12 +5,13 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\InterventionPriority;
+use App\Repository\InterventionRepository;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Bridge\Doctrine\Types\UuidType;
 use Symfony\Component\Uid\Uuid;
 
-#[ORM\Entity]
+#[ORM\Entity(repositoryClass: InterventionRepository::class)]
 #[ORM\Index(name: 'idx_intervention_antenna_created_at', columns: ['antenna_id', 'created_at'])]
 #[ORM\UniqueConstraint(
     name: 'uniq_active_intervention_per_antenna',

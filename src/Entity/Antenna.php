@@ -5,12 +5,13 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\AntennaStatus;
+use App\Repository\AntennaRepository;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Bridge\Doctrine\Types\UuidType;
 use Symfony\Component\Uid\Uuid;
 
-#[ORM\Entity]
+#[ORM\Entity(repositoryClass: AntennaRepository::class)]
 #[ORM\Index(name: 'idx_antenna_city_status', columns: ['city', 'status'])]
 final class Antenna
 {
