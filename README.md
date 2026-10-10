@@ -457,6 +457,7 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 | Validation de la liste | `422` pour `status=FOO`, `status=down`, `status=`, `city=`, `city` trop long, `limit=5000`, `limit=0`, `limit=abc`, `page=0` et une `page` qui ferait déborder l'offset ; aucun nom de classe dans la réponse |
 | Contrat OpenAPI | Chaque réponse des tests d'une opération documentée est validée contre `docs/openapi.json` (code, type de média, en-têtes obligatoires, schéma du corps). Les tests du validateur prouvent qu'il refuse un champ en trop, une valeur hors enum, un code ou un type de média non documenté, un `WWW-Authenticate` absent. Chaque exemple respecte son schéma |
 | Documentation | `/api/doc` ne charge que des fichiers servis par l'application, tous en `200` ; `/api/doc.json` est identique à `docs/openapi.json`, en OpenAPI 3.1, limité aux trois routes, avec `bearerAuth` sur le `POST` et le `PATCH` seulement |
+| Page de supervision | `/` répond `200` avec les URLs de l'API en attributs `data-*`, sans aucune donnée d'antenne ni aucun token dans le HTML ; la feuille Bootstrap est servie par AssetMapper, et la page ne contient aucune URL `https://` |
 | Fumée | L'application démarre en environnement `test`, sur la base `_test`, dont le schéma vient des migrations |
 
 **Transactions et DAMA.** Dans les tests, la transaction du service est imbriquée dans celle de DAMA, sous la forme d'un *savepoint*. Le verrou `FOR UPDATE`, l'annulation jusqu'au *savepoint* et la violation réelle de l'index s'y comportent comme en production. Trois comportements ne peuvent pas être testés dans un seul processus : l'attente d'une requête sur le verrou d'une autre, la visibilité d'une ligne validée par une autre transaction, et un vrai `COMMIT`. Ils sont prouvés par les expériences ci-dessous.
@@ -568,14 +569,40 @@ Ce que montrent les plans d'exécution :
 
 ## 8. Interface de supervision
 
-Page unique (`/`) rendue par **Twig**, stylée avec **Bootstrap 5** (CSS uniquement), qui consomme l'API en **JavaScript avec `fetch` natif**. Conformément à la consigne, le temps consacré à cette partie a été limité à **45 minutes**.
+Page unique (`/`, `http://localhost:8080`) rendue par **Twig**, stylée avec **Bootstrap 5** (CSS uniquement), qui consomme l'API en **JavaScript avec `fetch` natif**. Conformément à la consigne, le temps consacré à cette partie a été limité à **45 minutes** : la page a été réalisée en 7 minutes, filtres et pagination de l'interface exclus.
 
-- **Aucune donnée d'antenne n'est rendue côté serveur.** Twig fournit la structure de la page et les URLs de l'API (générées par `path()`, transmises via des attributs `data-*`). Tout le contenu est chargé par `fetch`.
-- **Le JavaScript est servi par AssetMapper**, en modules natifs, sans Node.js ni étape de build. Bootstrap est téléchargé et versionné dans le projet : la page fonctionne sans accès à un CDN.
-- **Bouton « Clôturer »** affiché pour les antennes dont la dernière intervention est active.
-- **Token API :** le technicien colle son token dans un champ dédié ; il est conservé en `sessionStorage` (effacé à la fermeture de l'onglet) et n'est **jamais injecté dans le template**.
+**Structure.**
+
+- **Aucune donnée d'antenne n'est rendue côté serveur.** La route `/` rend `templates/dashboard.html.twig` par le `TemplateController` de Symfony (déclaré dans `config/routes.yaml`, sans classe PHP) : la structure de la page, un `<tbody>` vide et les URLs de l'API, générées par `path()` et transmises par des attributs `data-*`. Tout le contenu est chargé par `fetch` depuis `GET /api/antennas`.
+- **URL de clôture sans fragment écrit en dur.** La route exige un UUID, donc `path()` refuse un marqueur comme `{id}`. Twig génère l'URL avec un UUID v4 fixe (`00000000-0000-4000-8000-000000000000`, transmis lui aussi en `data-*`), que le JavaScript remplace par l'identifiant de l'intervention.
+- **Trois modules natifs servis par AssetMapper**, sans Node.js ni étape de build : `assets/api-client.js` (requêtes, erreurs), `assets/antenna-table.js` (rendu du tableau), `assets/app.js` (initialisation, token, bandeau).
+
+**Aucun CDN.**
+
+- Seule la feuille de style est installée (`importmap:require bootstrap/dist/css/bootstrap.min.css`), sans le JavaScript de Bootstrap ni Popper : la page n'utilise aucun composant interactif.
+- `assets/vendor/` est **versionné** : la recette AssetMapper l'ignore dans Git, mais `composer install` lance `importmap:install`, qui télécharge depuis jsDelivr tout fichier absent. Versionné, le fichier est déjà présent et un clone neuf fonctionne sans accès à Internet. `assets/vendor/installed.php`, réécrit par AssetMapper, est exclu de PHP-CS-Fixer comme `importmap.php`.
+- Le polyfill `es-module-shims`, que `importmap()` charge par défaut depuis ga.jspm.io pour les navigateurs sans import maps, est désactivé (`importmap_polyfill: false`) : tous les navigateurs actuels les prennent en charge. Le bloc *hot reload* de FrankenPHP, qui chargeait deux scripts depuis jsDelivr, est retiré de `base.html.twig`. Un test vérifie que la page ne contient aucune URL `https://`.
+
+**Comportement.**
+
+- **Tableau :** nom, ville, statut, puis description, technicien, priorité et date de la dernière intervention (`—` sans historique). Statut en badge vert (`UP`) ou rouge (`DOWN`), priorité en badge gris (`LOW`), orange (`MEDIUM`) ou rouge (`HIGH`), **toujours avec le texte**. Dates au format français, dans l'heure locale du navigateur (`Intl.DateTimeFormat('fr-FR')`), à partir des dates UTC de l'API.
+- **Bouton « Clôturer »** affiché si `last_intervention.ended_at === null`. Pendant le `PATCH`, il est désactivé et affiche un spinner. La requête n'envoie **ni corps ni `Content-Type`** (l'API refuse tout corps en `400`), seulement l'en-tête `Authorization`.
+- **Aucune règle métier dans le navigateur.** Après un `200`, un `404` ou un `409`, la liste est **rechargée depuis l'API** : le passage à `UP` est celui calculé par le serveur, jamais déduit en JavaScript. Après un `401`, rien n'a changé côté serveur : le bouton est simplement réactivé.
+- **Token API :** saisi dans un champ `password` (`autocomplete="off"`), conservé en `sessionStorage` (effacé à la fermeture de l'onglet) et envoyé uniquement sur la requête d'écriture. Il n'est **jamais injecté dans le template** ni écrit dans la console.
+- **Erreurs :** le bandeau Bootstrap `alert` affiche toujours « `status` : `detail` » de la réponse Problem Details.
+
+  | Réponse | Bandeau |
+  |---|---|
+  | `200` | vert : « Intervention clôturée. », puis rechargement |
+  | `401` | rouge : « 401 : Unauthorized — token API absent ou invalide. » (le `detail` de l'API, complété en français) |
+  | `404` | rouge : « 404 : Intervention … not found. », puis rechargement |
+  | `409` | orange : « 409 : Intervention … is already closed. » (clôturée entre-temps, par exemple par un autre technicien), puis rechargement |
+  | Autre | rouge : « `status` : `detail` », ou le texte du statut HTTP si la réponse n'est pas du JSON ; « API injoignable. » si le réseau échoue |
+
 - **Sécurité du rendu :** les données sont insérées avec `textContent` et `createElement`, jamais avec `innerHTML`, pour se prémunir des injections XSS.
-- **Erreurs :** le champ `detail` des réponses Problem Details est affiché dans un bandeau.
+- **Données de démonstration :** la première page contient des antennes `DOWN` (la première en 3ᵉ ligne), donc des boutons « Clôturer » dès l'ouverture.
+
+**Tests.** `tests/Dashboard/DashboardPageTest.php` vérifie que `/` répond `200`, que les URLs de l'API sont dans les attributs `data-*`, que le HTML ne contient ni le nom, ni la ville, ni l'identifiant d'une antenne existante, ni aucune valeur de `API_TOKENS`, et que la feuille Bootstrap est servie par AssetMapper sans aucune URL externe. Le JavaScript n'a pas de test automatisé, faute de Node.js : le rendu du tableau a été vérifié dans Chrome (mode headless), et les échanges de la clôture (`401`, `200`, `409`, `404`) rejoués avec `curl` tels que le `fetch` les envoie.
 
 La **création** d'intervention n'est pas proposée dans l'interface, ce que le sujet ne demande pas : elle se fait par `curl` ou depuis Swagger UI.
 
