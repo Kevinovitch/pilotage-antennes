@@ -9,3 +9,11 @@
 
 controllers:
     resource: routing.controllers
+
+# The page only carries the structure: every antenna is loaded by fetch from the API
+dashboard:
+    path: /
+    methods: [GET]
+    controller: Symfony\Bundle\FrameworkBundle\Controller\TemplateController
+    defaults:
+        template: dashboard.html.twig

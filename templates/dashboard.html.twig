@@ -1,0 +1,41 @@
+{% extends 'base.html.twig' %}
+
+{# The close route requires a UUID: a fixed version 4 UUID stands for the identifier, replaced by the JavaScript #}
+{% set id_placeholder = '00000000-0000-4000-8000-000000000000' %}
+
+{% block body %}
+    <main class="container py-4"
+          id="dashboard"
+          data-antennas-url="{{ path('api_antennas_list') }}"
+          data-close-url="{{ path('api_interventions_close', {id: id_placeholder}) }}"
+          data-id-placeholder="{{ id_placeholder }}">
+        <h1 class="h3 mb-4">Pilotage des antennes</h1>
+
+        <div class="row g-2 align-items-end mb-3">
+            <div class="col-sm-6 col-lg-4">
+                <label for="api-token" class="form-label">Token API</label>
+                <input type="password" id="api-token" class="form-control" autocomplete="off">
+            </div>
+        </div>
+
+        <div id="alert" class="alert d-none" role="alert"></div>
+
+        <div class="table-responsive">
+            <table class="table table-hover align-middle">
+                <thead>
+                    <tr>
+                        <th scope="col">Nom</th>
+                        <th scope="col">Ville</th>
+                        <th scope="col">Statut</th>
+                        <th scope="col">Dernière intervention</th>
+                        <th scope="col">Technicien</th>
+                        <th scope="col">Priorité</th>
+                        <th scope="col">Date</th>
+                        <th scope="col"><span class="visually-hidden">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody id="antennas"></tbody>
+            </table>
+        </div>
+    </main>
+{% endblock %}
