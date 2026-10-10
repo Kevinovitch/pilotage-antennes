@@ -569,13 +569,13 @@ Ce que montrent les plans d'exécution :
 
 ## 8. Interface de supervision
 
-Page unique (`/`, `http://localhost:8080`) rendue par **Twig**, stylée avec **Bootstrap 5** (CSS uniquement), qui consomme l'API en **JavaScript avec `fetch` natif**. Conformément à la consigne, le temps consacré à cette partie a été limité à **45 minutes** : la page a été réalisée en 7 minutes, filtres et pagination de l'interface exclus.
+Page unique (`/`, `http://localhost:8080`) rendue par **Twig**, stylée avec **Bootstrap 5** (CSS uniquement), qui consomme l'API en **JavaScript avec `fetch` natif**. Conformément à la consigne, le temps consacré à cette partie a été limité à **45 minutes** : l'interface a été développée en 13 minutes, dont 7 pour la page et la clôture (PILOT-12) et 6 pour les filtres et la pagination (PILOT-13), hors exécution manuelle de la procédure de vérification.
 
 **Structure.**
 
 - **Aucune donnée d'antenne n'est rendue côté serveur.** La route `/` rend `templates/dashboard.html.twig` par le `TemplateController` de Symfony (déclaré dans `config/routes.yaml`, sans classe PHP) : la structure de la page, un `<tbody>` vide et les URLs de l'API, générées par `path()` et transmises par des attributs `data-*`. Tout le contenu est chargé par `fetch` depuis `GET /api/antennas`.
 - **URL de clôture sans fragment écrit en dur.** La route exige un UUID, donc `path()` refuse un marqueur comme `{id}`. Twig génère l'URL avec un UUID v4 fixe (`00000000-0000-4000-8000-000000000000`, transmis lui aussi en `data-*`), que le JavaScript remplace par l'identifiant de l'intervention.
-- **Trois modules natifs servis par AssetMapper**, sans Node.js ni étape de build : `assets/api-client.js` (requêtes, erreurs), `assets/antenna-table.js` (rendu du tableau), `assets/app.js` (initialisation, token, bandeau).
+- **Trois modules natifs servis par AssetMapper**, sans Node.js ni étape de build : `assets/api-client.js` (requêtes, erreurs), `assets/antenna-table.js` (rendu du tableau), `assets/app.js` (initialisation, token, filtres, pagination, bandeau).
 
 **Aucun CDN.**
 
@@ -599,10 +599,44 @@ Page unique (`/`, `http://localhost:8080`) rendue par **Twig**, stylée avec **B
   | `409` | orange : « 409 : Intervention … is already closed. » (clôturée entre-temps, par exemple par un autre technicien), puis rechargement |
   | Autre | rouge : « `status` : `detail` », ou le texte du statut HTTP si la réponse n'est pas du JSON ; « API injoignable. » si le réseau échoue |
 
+- **Filtres :** un champ ville (égalité stricte, comme l'API, limité à 100 caractères) et une liste de statuts (Tous, `UP`, `DOWN`, dont les options viennent de l'enum `AntennaStatus`). Le filtre s'applique à la **validation du formulaire** (bouton « Filtrer » ou touche Entrée), jamais à chaque frappe, et ramène à la page 1. L'API refuse un filtre vide en `422` : `city` n'est envoyé que s'il est non vide après suppression des espaces autour, et `status` que si une valeur autre que « Tous » est choisie. Précédent et Suivant utilisent les filtres validés, pas une saisie en cours.
+- **Pagination :** « Page x sur y » à partir de `meta.total_pages`, « Aucun résultat » et « Aucune antenne ne correspond à la recherche. » quand il vaut 0. Précédent et Suivant sont désactivés aux extrémités.
+- **Réponses dans le désordre :** chaque chargement de la liste annule le précédent (`AbortController`). Une réponse lente ne peut donc jamais écraser une réponse plus récente, et une requête annulée n'affiche aucune erreur.
+- **État conservé après une clôture :** le rechargement garde les filtres et la page courante. Si cette page s'est vidée (par exemple après la clôture de la dernière antenne de la page 2 sous le filtre `DOWN`), la dernière page existante est rechargée.
 - **Sécurité du rendu :** les données sont insérées avec `textContent` et `createElement`, jamais avec `innerHTML`, pour se prémunir des injections XSS.
 - **Données de démonstration :** la première page contient des antennes `DOWN` (la première en 3ᵉ ligne), donc des boutons « Clôturer » dès l'ouverture.
 
-**Tests.** `tests/Dashboard/DashboardPageTest.php` vérifie que `/` répond `200`, que les URLs de l'API sont dans les attributs `data-*`, que le HTML ne contient ni le nom, ni la ville, ni l'identifiant d'une antenne existante, ni aucune valeur de `API_TOKENS`, et que la feuille Bootstrap est servie par AssetMapper sans aucune URL externe. Le JavaScript n'a pas de test automatisé, faute de Node.js : le rendu du tableau a été vérifié dans Chrome (mode headless), et les échanges de la clôture (`401`, `200`, `409`, `404`) rejoués avec `curl` tels que le `fetch` les envoie.
+**Tests.** `tests/Dashboard/DashboardPageTest.php` vérifie que `/` répond `200`, que les URLs de l'API sont dans les attributs `data-*`, que le HTML ne contient ni le nom, ni la ville, ni l'identifiant d'une antenne existante, ni aucune valeur de `API_TOKENS`, et que la feuille Bootstrap est servie par AssetMapper sans aucune URL externe. Le test vérifie aussi que le champ ville est limité à 100 caractères, que les statuts proposés sont `""`, `UP` et `DOWN`, et que Précédent et Suivant sont désactivés tant que le JavaScript n'a pas reçu `total_pages`.
+
+### Vérification dans le navigateur
+
+Le JavaScript n'a **pas de test automatisé** : le projet n'utilise pas Node.js. Son comportement est vérifié par la procédure suivante, **exécutée dans Chrome avant la livraison**, toutes étapes conformes. Ouvrir `http://localhost:8080` avec les outils de développement, onglet Réseau.
+
+Les étapes de clôture (3, 4, 12, 13) **modifient les données** : `make fixtures` les remet à l'état initial, et il est relancé juste avant les étapes qui dépendent du nombre exact d'antennes `DOWN`.
+
+0. `make fixtures`, puis recharger la page.
+
+**Tableau et clôture**
+
+1. **401** : champ « Token API » vide, cliquer « Clôturer » sur une ligne `DOWN`. Attendu : bandeau rouge « 401 : Unauthorized — token API absent ou invalide. », le bouton redevient actif.
+2. **Requête de clôture** : dans l'onglet Réseau, ouvrir le `PATCH`. Attendu : aucun corps, aucun en-tête `Content-Type`, seulement `Authorization` quand un token est saisi.
+3. **Clôture** : saisir `dev-token-change-me`, cliquer « Clôturer ». Attendu : spinner dans le bouton désactivé, bandeau vert « Intervention clôturée. », la ligne passe à `UP` sans bouton, et un `GET` suit le `PATCH`.
+4. **Clôture concurrente** : ouvrir la page dans deux onglets, clôturer la même antenne dans le premier puis dans le second. Attendu dans le second : bandeau orange « 409 : Intervention … is already closed. », puis la liste est rechargée.
+5. **Token** : recharger la page (F5). Attendu : le token est conservé. Fermer l'onglet et rouvrir la page : le champ est vide.
+
+**Filtres et pagination**
+
+6. **Filtre** : ville `Lyon`, statut `DOWN`, touche Entrée. Attendu : 3 lignes, « Page 1 sur 1 », les deux boutons désactivés ; le `GET` contient `page=1&city=Lyon&status=DOWN`.
+7. **Pas de requête à la frappe** : modifier la ville sans valider. Attendu : aucun `GET`.
+8. **Filtres vides omis** : ville faite d'espaces, statut « Tous », « Filtrer ». Attendu : le `GET` ne contient que `page=1` ; « Page 1 sur 6 ».
+9. **Aucun résultat** : ville `Nulle`, valider. Attendu : « Aucune antenne ne correspond à la recherche. », « Aucun résultat », les deux boutons désactivés.
+10. **Extrémités** : sans filtre, Suivant jusqu'à « Page 6 sur 6 ». Attendu : Suivant désactivé en page 6, Précédent désactivé en page 1.
+11. `make fixtures` (52 antennes `DOWN`), recharger la page et ressaisir le token. **Retour à la page 1** : aller en page 3, statut `DOWN`, valider. Attendu : « Page 1 sur 2 ».
+12. **Page vidée** : filtre `DOWN`, aller en page 2 (2 antennes) et clôturer les deux. Attendu : après la seconde clôture, « Page 1 sur 1 », filtre `DOWN` toujours appliqué.
+13. **État conservé** : filtre `Lyon`, page 1, clôturer une antenne. Attendu : le `GET` qui suit contient toujours `city=Lyon`.
+14. **Annulation** : dans l'onglet Réseau, limitation « 3G lente » (simplement « 3G » dans les versions récentes de Chrome). Sans filtre, cliquer deux fois très vite sur Suivant. Attendu : la première requête est marquée « (canceled) », aucun bandeau d'erreur, « Page 3 sur 6 ».
+
+Terminer par `make fixtures` pour restaurer les données de démonstration.
 
 La **création** d'intervention n'est pas proposée dans l'interface, ce que le sujet ne demande pas : elle se fait par `curl` ou depuis Swagger UI.
 
