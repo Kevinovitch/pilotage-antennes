@@ -10,6 +10,7 @@ $finder = (new PhpCsFixer\Finder())
         'config/bundles.php',
         'config/reference.php',
         'importmap.php',
+        'assets/vendor/installed.php',
     ])
     // Launchers without a .php extension, changed only by a reviewed recipes:update
     ->append([
