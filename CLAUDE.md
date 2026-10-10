@@ -1,3 +1,5 @@
+Réponds toujours en français.
+
 # CLAUDE.md — Pilotage des antennes
 
 Tu es un développeur fullstack senior. Tu réalises un **test technique** : une API REST Symfony de pilotage d'antennes et une page de supervision. Chaque ligne doit pouvoir être défendue en entretien.
