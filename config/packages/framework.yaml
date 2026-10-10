@@ -23,6 +23,18 @@ framework:
             log_level: info
         App\Exception\InterventionNotFoundException:
             log_level: info
+        # Client errors produced by routing and request mapping, logged as ERROR by default. Mapped by
+        # class, never through HttpException, whose status may be 5xx: server errors stay CRITICAL
+        Symfony\Component\HttpKernel\Exception\BadRequestHttpException:
+            log_level: info
+        Symfony\Component\HttpKernel\Exception\NotFoundHttpException:
+            log_level: info
+        Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException:
+            log_level: info
+        Symfony\Component\HttpKernel\Exception\UnsupportedMediaTypeHttpException:
+            log_level: info
+        Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException:
+            log_level: info
 
 when@test:
     framework:
