@@ -9,10 +9,14 @@ const alertBox = document.getElementById('alert');
 const tbody = document.getElementById('antennas');
 const tokenInput = document.getElementById('api-token');
 const filtersForm = document.getElementById('filters');
+const previousButton = document.getElementById('previous-page');
+const nextButton = document.getElementById('next-page');
+const pageLabel = document.getElementById('page-label');
 const api = createApiClient(dashboard.dataset);
 
 // Filters applied by the last submit, not what is currently typed
 const filters = { city: '', status: '' };
+let page = 1;
 let listController = null;
 
 // sessionStorage: the token is forgotten when the tab is closed
@@ -36,7 +40,7 @@ function errorMessage(error) {
 
 // The API refuses an empty filter with a 422: only filled ones are sent
 function listParams() {
-    const params = {};
+    const params = { page };
     if (filters.city !== '') {
         params.city = filters.city;
     }
@@ -45,6 +49,12 @@ function listParams() {
     }
 
     return params;
+}
+
+function renderPagination({ page: current, total_pages: totalPages }) {
+    pageLabel.textContent = totalPages === 0 ? 'Aucun résultat' : `Page ${current} sur ${totalPages}`;
+    previousButton.disabled = current <= 1;
+    nextButton.disabled = current >= totalPages;
 }
 
 // Each load cancels the previous one: a slow response can never overwrite a more recent one
@@ -58,7 +68,17 @@ async function loadAntennas() {
         if (controller.signal.aborted) {
             return;
         }
-        renderAntennas(tbody, body.data, closeIntervention);
+
+        const { data, meta } = body;
+        // The page emptied since it was displayed (e.g. a closure under the DOWN filter): show the last existing one
+        if (data.length === 0 && page > 1 && meta.total_pages < page) {
+            page = Math.max(meta.total_pages, 1);
+            await loadAntennas();
+
+            return;
+        }
+        renderAntennas(tbody, data, closeIntervention);
+        renderPagination(meta);
     } catch (error) {
         if (controller.signal.aborted) {
             return;
@@ -96,6 +116,17 @@ filtersForm.addEventListener('submit', (event) => {
     const form = new FormData(filtersForm);
     filters.city = String(form.get('city')).trim();
     filters.status = String(form.get('status'));
+    page = 1;
+    loadAntennas();
+});
+
+previousButton.addEventListener('click', () => {
+    page -= 1;
+    loadAntennas();
+});
+
+nextButton.addEventListener('click', () => {
+    page += 1;
     loadAntennas();
 });
 

@@ -33,7 +33,7 @@ final class DashboardPageTest extends WebTestCase
         self::assertStringNotContainsString($antenna->getId()->toRfc4122(), $html);
     }
 
-    public function testFiltersMatchWhatTheApiAccepts(): void
+    public function testFiltersMatchWhatTheApiAcceptsAndPaginationStartsDisabled(): void
     {
         $crawler = self::createClient()->request('GET', '/');
 
@@ -42,6 +42,9 @@ final class DashboardPageTest extends WebTestCase
             ['', 'UP', 'DOWN'],
             $crawler->filter('#filters select[name="status"] option')->each(static fn (Crawler $option): string => (string) $option->attr('value')),
         );
+        // Enabled by the JavaScript only once total_pages is known
+        self::assertNotNull($crawler->filter('#previous-page')->attr('disabled'));
+        self::assertNotNull($crawler->filter('#next-page')->attr('disabled'));
     }
 
     public function testPageContainsNoApiToken(): void
