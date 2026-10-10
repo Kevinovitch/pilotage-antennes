@@ -6,6 +6,18 @@ API REST de production permettant aux techniciens de piloter le statut des anten
 - **Lancement :** Docker Compose (FrankenPHP + PostgreSQL)
 - **Documentation interactive :** Swagger UI sur `http://localhost:8080/api/doc`
 
+## En bref
+
+- **Lancer** (Docker requis) : `make start` puis `make fixtures`. Le premier lancement prend quelques minutes. Sans `make`, voir la [section 2](#2-démarrage-rapide).
+- **Tester** : `make test` (130 tests PHPUnit sur PostgreSQL, PHPStan niveau max, PHP-CS-Fixer).
+- **Appeler l'API** : `curl -s "http://localhost:8080/api/antennas?status=DOWN&limit=5"`. Les écritures exigent `Authorization: Bearer dev-token-change-me`. Scénario complet en [section 5](#5-exemples-dappels-curl).
+
+| URL | Contenu |
+|---|---|
+| http://localhost:8080 | Interface de supervision |
+| http://localhost:8080/api/doc | Swagger UI (bouton « Authorize » pour les routes d'écriture) |
+| http://localhost:8080/api/doc.json | Spécification OpenAPI (aussi versionnée dans `docs/openapi.json`) |
+
 ---
 
 ## Sommaire
@@ -38,9 +50,7 @@ Toute tentative de doublon est restituée en **409 Conflict** explicite : par la
 
 ## 2. Démarrage rapide
 
-### Avec Docker (recommandé)
-
-Prérequis : Docker et Docker Compose v2, `make`.
+Docker est le mode de lancement pris en charge. Prérequis : Docker et Docker Compose v2, et `make` (facultatif, voir plus bas).
 
 ```bash
 make start      # construit et lance les conteneurs, attend qu'ils soient prêts
@@ -51,13 +61,9 @@ Les migrations sont exécutées automatiquement au démarrage du conteneur `app`
 
 **Données de démonstration.** `make fixtures` charge 300 antennes réparties sur 10 villes, nommées sur le modèle `LYO-PART-0042`. Environ une sur six est `DOWN`, avec exactement une intervention active. Les autres sont `UP`, sans intervention ou avec un historique d'interventions clôturées, et la moitié des antennes ont plusieurs interventions. Le jeu est **identique à chaque chargement et sur chaque poste** : la graine Faker est fixée (`FOUNDRY_FAKER_SEED` dans `.env`), et les dates sont prises dans des plages passées fixes (antennes créées entre 2023 et 2025, interventions en 2026). Seuls les UUID changent, puisqu'ils contiennent l'heure de génération.
 
-| URL | Contenu |
-|---|---|
-| http://localhost:8080 | Interface de supervision |
-| http://localhost:8080/api/doc | Documentation Swagger UI |
-| http://localhost:8080/api/doc.json | Spécification OpenAPI (aussi versionnée dans `docs/openapi.json`) |
+Les URLs utiles sont listées dans [En bref](#en-bref). Le premier `make start` construit l'image et installe les dépendances Composer : quelques minutes (3 min 15 s mesurées sur une machine sans cache).
 
-Autres commandes :
+Autres commandes. `make fixtures`, `make test` et `make docs` s'exécutent dans le conteneur `app` : ils exigent des conteneurs démarrés par `make start`.
 
 | Commande | Effet |
 |---|---|
@@ -66,17 +72,25 @@ Autres commandes :
 | `make docs` | Régénère `docs/openapi.json` à partir du code |
 | `make stop` | Arrête les conteneurs |
 
-### Sans Docker
+**Sans `make`** (Windows sans WSL, par exemple), les mêmes commandes avec Docker Compose :
 
-Prérequis : PHP 8.4 avec `pdo_pgsql`, Composer, la [Symfony CLI](https://symfony.com/download) et un PostgreSQL 17 local.
+| Cible | Commande équivalente |
+|---|---|
+| `make start` | `docker compose up -d --wait` |
+| `make fixtures` | `docker compose exec app php bin/console doctrine:fixtures:load --no-interaction` |
+| `make test` | voir ci-dessous |
+| `make stop` | `docker compose down` |
 
 ```bash
-composer install
-# Adapter DATABASE_URL dans .env.local
-php bin/console doctrine:database:create
-php bin/console doctrine:migrations:migrate --no-interaction
-php bin/console doctrine:fixtures:load --no-interaction   # données de démonstration
-symfony serve
+docker compose exec -e APP_ENV=test app sh -c "php bin/console doctrine:database:drop --force --if-exists --env=test && php bin/console doctrine:database:create --env=test && php bin/console doctrine:migrations:migrate --no-interaction --env=test && php bin/console nelmio:apidoc:dump --format=json --env=test | diff -u docs/openapi.json - && php bin/phpunit && php bin/console cache:warmup --env=test && vendor/bin/phpstan analyse --no-progress && vendor/bin/php-cs-fixer check --diff --show-progress=none"
+```
+
+La chaîne entre guillemets est interprétée par le shell du conteneur, pas par celui de l'hôte : les `&&` et le `|` n'en dépendent pas.
+
+**Fichiers appartenant à root (Linux et WSL).** Le conteneur de développement s'exécute en root sur le dossier du projet monté : `vendor/`, `var/` et les caches créés par les commandes appartiennent alors à root sur l'hôte, et ne peuvent pas être supprimés sans `sudo`. Avant `make stop`, cette commande les rend à l'utilisateur :
+
+```bash
+docker compose exec app chown -R "$(id -u):$(id -g)" .
 ```
 
 ---
