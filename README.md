@@ -5,6 +5,7 @@ API REST de production permettant aux techniciens de piloter le statut des anten
 - **Stack :** PHP 8.4 (typage strict), Symfony 7.4 LTS, PostgreSQL 17, Doctrine ORM + Migrations
 - **Lancement :** Docker Compose (FrankenPHP + PostgreSQL)
 - **Documentation interactive :** Swagger UI sur `http://localhost:8080/api/doc`
+- **Méthode :** développement assisté par Claude Code, selon les règles de [`CLAUDE.md`](CLAUDE.md) : chaque ticket a fait l'objet d'un plan validé avant toute ligne de code, et chaque critère d'acceptation a été vérifié par une commande ou un test réel. Les références `[PILOT-n]` des commits renvoient au backlog Jira du projet ; ce backlog et les notes de travail (`.context/`) ne font pas partie du dépôt.
 
 ## En bref
 
@@ -22,7 +23,7 @@ API REST de production permettant aux techniciens de piloter le statut des anten
 
 ## Sommaire
 
-1. [Note technique](#1-note-technique)
+1. [Note technique](#1-note-technique) et [correspondance avec l'énoncé](#correspondance-avec-lénoncé)
 2. [Démarrage rapide](#2-démarrage-rapide)
 3. [Configuration](#3-configuration)
 4. [API](#4-api)
@@ -37,14 +38,35 @@ API REST de production permettant aux techniciens de piloter le statut des anten
 
 ## 1. Note technique
 
-**Choix du framework.** J'ai choisi Symfony 7.4 LTS pour son typage strict de bout en bout : entités Doctrine aux propriétés explicites, DTO d'entrée désérialisés et validés avant d'atteindre le contrôleur (`#[MapRequestPayload]`, `#[MapQueryString]`). Son composant Security fournit nativement l'authentification par Bearer Token, et le support long terme de la version LTS convient à un outil de production. J'ai volontairement écarté API Platform : il aurait masqué dans des processors la logique métier que ce test cherche justement à évaluer.
+**Choix du framework.** Symfony 7.4 LTS : typage strict de bout en bout (entités Doctrine explicites, DTO validés avant le contrôleur par `#[MapRequestPayload]` et `#[MapQueryString]`), authentification Bearer native du composant Security, support long terme adapté à un outil de production. API Platform est écarté pour garder la logique métier visible.
+**Unicité de l'intervention active.** La création et la clôture commencent par verrouiller la ligne de l'antenne (`SELECT … FOR UPDATE`) dans une transaction : les requêtes concurrentes sur une même antenne passent une par une, et la vérification faite après le verrou voit ce que la précédente a validé (la clôture relit aussi l'intervention). Un index unique partiel PostgreSQL (`antenna_id WHERE ended_at IS NULL`) interdit tout doublon, quel que soit le chemin d'écriture ; une insertion SQL directe attend d'ailleurs le même verrou, par la clé étrangère. Tout doublon donne un `409 Conflict`. Mesuré : 25 créations simultanées donnent un `201` et 24 `409` (sections 4 et 6).
 
-**Unicité de l'intervention active (gestion de la concurrence).** L'invariant est garanti à deux niveaux.
+### Correspondance avec l'énoncé
 
-- **Verrou pessimiste.** La création et la clôture s'exécutent dans une **transaction** qui commence par verrouiller la ligne de l'antenne (`SELECT … FOR UPDATE`). Les opérations concurrentes sur une même antenne passent ainsi une par une, sans bloquer les autres antennes. La vérification « l'antenne a-t-elle déjà une intervention active ? » s'exécute une fois le verrou obtenu : en `READ COMMITTED`, elle voit donc ce que la requête précédente vient de valider. L'insertion et le passage à `DOWN` suivent, dans la même transaction, ce qui préserve la cohérence entre les interventions et le statut `UP`/`DOWN`. La clôture prend le même verrou, puis relit l'intervention : une clôture concurrente déjà validée est vue, et la seconde reçoit un `409` sans écraser la date de fin.
-- **Index unique partiel PostgreSQL** sur `intervention(antenna_id) WHERE ended_at IS NULL`. Il rend l'invariant inviolable au niveau de la base, quel que soit le chemin d'écriture (requêtes concurrentes, script SQL, futur bug applicatif).
-
-Toute tentative de doublon est restituée en **409 Conflict** explicite : par la vérification dans le cas normal, ou par la violation de l'index, convertie en 409, si une écriture a contourné le verrou. Mesuré : 25 créations simultanées sur une même antenne, répétées sur 5 antennes, donnent chaque fois exactement un `201` et 24 `409`, avec une seule intervention active en base. 25 clôtures simultanées d'une même intervention donnent un `200` et 24 `409`, et 2 000 créations et clôtures mêlées sur 5 antennes ne laissent aucune antenne incohérente, sans aucun interblocage (section 6).
+| Exigence de l'énoncé | Réalisation | Preuve |
+|---|---|---|
+| PHP 8+, typage strict | PHP 8.4 ; `declare(strict_types=1)` dans chaque fichier PHP, propriétés, paramètres et retours typés | PHP-CS-Fixer (`declare_strict_types`) et PHPStan niveau max dans `make test` (section 6) |
+| Framework au choix, justifié | Symfony 7.4 LTS, sans API Platform | Section 1, section 9 |
+| PostgreSQL, ORM et migrations | PostgreSQL 17, Doctrine ORM, `migrations/` complétées à la main (`CHECK`, index partiel), jouées au démarrage du conteneur | `SmokeTest` (schéma de la base de test issu des migrations), section 7 |
+| Modèle `Antenna` | `src/Entity/Antenna.php`, enum `AntennaStatus` (`UP`, `DOWN`) doublé d'un `CHECK` | Section 7, `DatabaseConstraintsTest::testStatusOutsideTheEnumViolatesItsCheckConstraint` |
+| Modèle `Intervention` | `src/Entity/Intervention.php`, enum `InterventionPriority` (`LOW`, `MEDIUM`, `HIGH`), `ended_at` nullable | Section 7, `DatabaseConstraintsTest` (priorité, `ended_at`, clé étrangère) |
+| Route liste, filtres `city` et `status` | `GET /api/antennas`, DTO `ListAntennasQuery`. Liste paginée (50 par défaut, 200 au plus) : écart assumé pour plus de 100 000 antennes (section 9) | `AntennaListTest::testFiltersByCityAndStatus`, curl de la section 5 |
+| Dernière intervention embarquée | `last_intervention`, une seule requête `DISTINCT ON` pour toute la page | `AntennaListTest::testLastInterventionIsTheMostRecentOne`, `testListRunsInThreeQueriesWhateverThePageSize` |
+| Une seule intervention active, erreur explicite | `POST /api/antennas/{antennaId}/interventions`, `InterventionService` : verrou `FOR UPDATE` et index unique partiel ; `409` `active-intervention-exists` | `CreateInterventionTest::testSecondActiveInterventionIsRejected`, `testIndexViolationIsAConflictAndTheNextRequestStillWorks`, `DatabaseConstraintsTest::testSecondActiveInterventionViolatesThePartialUniqueIndex`, démonstration de concurrence (section 5) |
+| La création bascule l'antenne à `DOWN` | Constructeur de `Intervention`, dans la même transaction | `CreateInterventionTest::testCreationReturnsTheInterventionAndSetsTheAntennaDown` |
+| La clôture valorise `ended_at` et repasse à `UP` | `PATCH /api/interventions/{id}/close`, `Intervention::close()` | `CloseInterventionTest::testClosureReturnsTheInterventionAndSetsTheAntennaUp`, `testSecondClosureIsAConflictAndKeepsTheFirstEndDate` |
+| Validation stricte | DTO avec `#[MapRequestPayload]` et `#[MapQueryString]`, `422` Problem Details avec `violations` | `CreateInterventionTest::testInvalidPayloadIsRejected`, `AntennaListTest::testInvalidParameterIsRejected` |
+| Page unique, moteur de templates natif | Twig, `templates/dashboard.html.twig`, servie sur `/` | `DashboardPageTest` |
+| Bouton « Clôturer » pour une intervention active | `assets/antenna-table.js`, affiché si `last_intervention.ended_at === null` | Procédure de la section 8, étapes 1 à 4 |
+| Appels de l'API par `fetch` natif | `assets/api-client.js` ; aucune donnée d'antenne dans le HTML | `DashboardPageTest::testPageCarriesOnlyTheStructureAndTheApiUrls`, procédure de la section 8 |
+| Framework CSS simple, 45 minutes au plus | Bootstrap 5 (CSS seul) via AssetMapper, sans CDN ; environ 13 minutes de développement assisté | Section 8, `DashboardPageTest::testEveryAssetIsServedByAssetMapperWithoutCdn` |
+| Authentification des écritures | Bearer Token (`access_token` de Symfony) sur `POST` et `PATCH`, lecture publique | `WriteAuthenticationTest`, `CloseInterventionTest::testClosureWithoutAValidTokenIsUnauthorized`, curl `401` de la section 5 |
+| Tests d'intégration : création nominale et double intervention active | `CreateInterventionTest`, sur PostgreSQL réel | `testCreationReturnsTheInterventionAndSetsTheAntennaDown`, `testSecondActiveInterventionIsRejected`, `make test` |
+| Documentation de l'API | OpenAPI 3.1 (NelmioApiDocBundle), Swagger UI sur `/api/doc`, `docs/openapi.json` | `OpenApiDocumentationTest`, chaque réponse des tests validée contre la spécification (section 4) |
+| Lancement par Docker (recommandé) | Docker Compose (FrankenPHP et PostgreSQL), `make start` ou `docker compose up -d --wait` | Section 2, vérifiée sur un clone neuf sans image ni cache |
+| README : lancement, tests, exemples `curl` | Sections 2, 6 et 5 | Chaque exemple `curl` exécuté avec le code annoncé |
+| Note technique : framework et unicité de l'intervention active | Section 1 | — |
+| Archive zip d'un dépôt Git à l'historique propre | Archive contenant `.git` ; commits `type(portée): message [PILOT-n]`, un sujet par commit | `git log` |
 
 ---
 
