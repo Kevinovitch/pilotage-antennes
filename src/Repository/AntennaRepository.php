@@ -27,8 +27,8 @@ final class AntennaRepository extends ServiceEntityRepository
     {
         return $this->createFilteredQueryBuilder($query)
             // Total order (id is unique): an antenna is never seen twice nor skipped across pages
-            ->orderBy('a.createdAt', 'ASC')
-            ->addOrderBy('a.id', 'ASC')
+            ->orderBy('a.createdAt', \SortDirection::Ascending)
+            ->addOrderBy('a.id', \SortDirection::Ascending)
             ->setFirstResult($query->offset())
             ->setMaxResults($query->limit)
             ->getQuery()
