@@ -215,7 +215,7 @@ Corps de la requête :
 | `technician_identity` | string | Obligatoire, non vide, 255 caractères maximum |
 | `priority` | string | `LOW`, `MEDIUM` ou `HIGH`, en majuscules |
 
-Les valeurs sont enregistrées telles qu'envoyées. Le corps doit être envoyé en JSON (`Content-Type: application/json`).
+Les valeurs sont enregistrées telles qu'envoyées. Le corps doit être envoyé en JSON (`Content-Type: application/json`). Un champ inconnu (`created_at`, par exemple) est **ignoré**, comme un paramètre inconnu de la liste : `created_at` et `ended_at` sont toujours fixés par le serveur, et la réponse `201` montre les valeurs retenues.
 
 Réponse **201** avec l'intervention créée, dont l'`id` sert ensuite à la clôture. L'antenne passe à `DOWN` dans la même transaction. `created_at` est fixé par le serveur, à la seconde, à partir d'une horloge injectée (`ClockInterface`), figée dans les tests.
 
@@ -223,7 +223,7 @@ Réponse **201** avec l'intervention créée, dont l'`id` sert ensuite à la cl�
 
 | Étape | Code | Cas |
 |---|---|---|
-| Routage | `404` `not-found` | Identifiant d'antenne qui n'est pas un UUID. Rejeté par l'exigence de la route, **avant l'authentification** et sans aucune requête SQL |
+| Routage | `404` `not-found` | Identifiant d'antenne qui n'est pas un UUID en minuscules (la forme renvoyée par l'API). Rejeté par l'exigence de la route, **avant l'authentification** et sans aucune requête SQL |
 | Authentification | `401` | Token absent ou invalide |
 | Corps | `400` | Corps vide ou JSON malformé. Un corps vide donne `400` même sans `Content-Type` : Symfony vérifie qu'il y a un corps avant d'en vérifier le format |
 | Corps | `415` | Corps non vide qui n'est pas déclaré en JSON (`text/plain`, formulaire, `Content-Type` absent) |
@@ -244,13 +244,13 @@ Aucun en-tête `Location` n'est renvoyé : l'énoncé ne prévoit pas de route d
 
 Pas de corps de requête : **c'est le serveur qui fixe `ended_at`**, le client ne peut pas choisir l'heure de fin. Réponse **200** avec l'intervention clôturée. L'antenne repasse à `UP` dans la même transaction. `ended_at` vient de la même horloge injectée que `created_at`.
 
-**Tout corps non vide est refusé en `400`**, y compris `{}` ou un corps fait d'espaces, avant toute requête SQL : un `ended_at` envoyé par le client n'est jamais ignoré en silence, le client ne peut pas croire que sa valeur a été retenue. Le bouton « Clôturer » de l'interface (section 8) ne doit donc envoyer aucun corps.
+**Tout corps non vide est refusé en `400`**, y compris `{}` ou un corps fait d'espaces, avant toute requête SQL : la clôture n'a rien à recevoir, et un `ended_at` fourni laisserait croire qu'il a été retenu. La création, elle, attend un corps, dont elle ignore les champs inconnus comme la liste ignore les paramètres inconnus. Le bouton « Clôturer » de l'interface (section 8) ne doit donc envoyer aucun corps.
 
 **Erreurs possibles, dans l'ordre où elles sont vérifiées :**
 
 | Étape | Code | Cas |
 |---|---|---|
-| Routage | `404` `not-found` | Identifiant qui n'est pas un UUID. Rejeté par l'exigence de la route, **avant l'authentification** et sans aucune requête SQL |
+| Routage | `404` `not-found` | Identifiant qui n'est pas un UUID en minuscules (la forme renvoyée par l'API). Rejeté par l'exigence de la route, **avant l'authentification** et sans aucune requête SQL |
 | Authentification | `401` | Token absent ou invalide |
 | Corps | `400` | Corps non vide |
 | Intervention | `404` `intervention-not-found` | Aucune intervention avec cet identifiant |
@@ -286,7 +286,7 @@ Le corps contient toujours exactement ces quatre champs, plus `violations` pour 
 |---|---|---|---|
 | `400` | `bad-request` | `Bad Request` | JSON malformé ou corps vide à la création, corps envoyé à la clôture |
 | `401` | `unauthorized` | `Unauthorized` | Token absent ou invalide |
-| `404` | `not-found` | `Not Found` | Route inconnue, identifiant qui n'est pas un UUID |
+| `404` | `not-found` | `Not Found` | Route inconnue, identifiant qui n'est pas un UUID en minuscules |
 | `404` | `antenna-not-found` | `Antenna not found` | Antenne inexistante (erreur métier, levée par le service) |
 | `404` | `intervention-not-found` | `Intervention not found` | Intervention inexistante (erreur métier, levée par le service) |
 | `405` | `method-not-allowed` | `Method Not Allowed` | Méthode non prise en charge par la route (en-tête `Allow` conservé) |
@@ -346,7 +346,7 @@ Nelmio ne peut pas analyser les tableaux construits par `ResourcePresenter` : **
 - les en-têtes obligatoires doivent être présents (`WWW-Authenticate` pour le `401`) ;
 - le corps doit respecter le schéma (avec `opis/json-schema`). Les schémas interdisent tout champ non décrit (`additionalProperties: false`) : un `trace` ou un `class` qui fuirait ferait échouer le test.
 
-Toutes les réponses produites par les tests sont validées (73 à la livraison de la documentation), et chacun des 14 couples opération et code documentés est produit au moins une fois. Seules deux requêtes ne sont pas validées, parce qu'elles visent des routes inexistantes (`/api/unknown`, `/unknown`), de même que les requêtes de la page de documentation elle-même. Chaque exemple de la spécification est aussi validé contre son schéma.
+Toutes les réponses produites par les tests sont validées, et chacun des 14 couples opération et code documentés est produit au moins une fois. Seules deux requêtes ne sont pas validées, parce qu'elles visent des routes inexistantes (`/api/unknown`, `/unknown`), de même que les requêtes de la page de documentation elle-même. Chaque exemple de la spécification est aussi validé contre son schéma.
 
 **Codes documentés par route :**
 
@@ -385,13 +385,15 @@ curl -s "$API/antennas?city=Lyon&status=DOWN&limit=10" | jq
 ANTENNA_ID=$(curl -s "$API/antennas?status=UP&limit=1" | jq -r '.data[0].id')
 ```
 
-**Créer une intervention (201) :**
+**Créer une intervention (201) et garder son identifiant :** les en-têtes de la réponse, dont `HTTP/1.1 201 Created`, s'affichent ; l'`id` est conservé pour la clôture.
 
 ```bash
-curl -s -i -X POST "$API/antennas/$ANTENNA_ID/interventions" \
+INTERVENTION_ID=$(curl -s -D /dev/stderr -X POST "$API/antennas/$ANTENNA_ID/interventions" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"description": "Remplacement du module radio", "technician_identity": "Camille Martin", "priority": "HIGH"}'
+  -d '{"description": "Remplacement du module radio", "technician_identity": "Camille Martin", "priority": "HIGH"}' \
+  | jq -r '.id')
+echo "$INTERVENTION_ID"
 ```
 
 **Recréer une intervention sur la même antenne (409) :**
@@ -423,9 +425,6 @@ curl -s -X POST "$API/antennas/$ANTENNA_ID/interventions" \
 **Clôturer l'intervention active (200), puis une seconde fois (409) :**
 
 ```bash
-INTERVENTION_ID=$(curl -s "$API/antennas?status=DOWN&limit=200" \
-  | jq -r --arg id "$ANTENNA_ID" '.data[] | select(.id == $id) | .last_intervention.id')
-
 curl -s -X PATCH "$API/interventions/$INTERVENTION_ID/close" -H "Authorization: Bearer $TOKEN" | jq
 curl -s -X PATCH "$API/interventions/$INTERVENTION_ID/close" -H "Authorization: Bearer $TOKEN" | jq
 ```
@@ -456,7 +455,7 @@ Cette commande enchaîne :
 - **PHPStan** au niveau maximal, avec les extensions Symfony et Doctrine. L'extension Doctrine charge le vrai gestionnaire d'entités (`objectManagerLoader`, `tests/object-manager.php`) : chaque requête DQL est vérifiée contre le mapping, et le type de ses résultats est déduit.
 - **PHP-CS-Fixer** en mode vérification (règles `@Symfony` et `declare_strict_types`).
 
-La commande s'arrête au premier outil en échec, avec un code de sortie non nul.
+La commande s'arrête au premier outil en échec, avec un code de sortie non nul. Sa sortie ne contient aucune ligne de journal : les erreurs 4xx provoquées par les tests sont journalisées au niveau `info`, sous le seuil d'affichage, alors qu'une erreur 5xx reste en `CRITICAL`.
 
 **Cache de production.** Sans débogage, Symfony ne recompile jamais le conteneur : un cache `prod` construit avant l'ajout de l'écouteur d'erreurs le laisse de côté, et un 500 sort alors au format par défaut, message interne compris (reproduit, puis corrigé par `cache:clear --env=prod`). Tout déploiement doit donc reconstruire le cache, comme le fait l'image de production.
 
@@ -481,7 +480,7 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 | Clôture refusée | Intervention inexistante : `404` `intervention-not-found` au corps exact. Identifiant qui n'est pas un UUID : `404` générique, même sans token, sans aucune requête SQL. Sans token ou avec un token inconnu : `401` au corps exact, rien de modifié |
 | Authentification | De bout en bout sur la route de création : `401` sans token, avec `Bearer ` vide, avec le schéma `Basic` (`WWW-Authenticate: Bearer`) et avec un token inconnu (`Bearer error="invalid_token"`), au corps exact ; aucun cookie ; le token n'apparaît ni dans le corps ni dans les en-têtes. Un token valide atteint le contrôleur |
 | Gestionnaire de token | Token valide accepté, token inconnu refusé, jamais de token vide accepté même si `API_TOKENS` est vide ou mal formée, token absent du message et de la trace |
-| Règles d'accès | `GET`/`HEAD` publics sous `/api/`, toute autre méthode (y compris `PUT` et `DELETE`, sans route) exige un token ; pare-feu sans état |
+| Règles d'accès | Dans l'`access_control` : `GET`/`HEAD` publics sous `/api/`, toute autre méthode (y compris `PUT` et `DELETE`) exige un token ; pare-feu sans état. En HTTP, une méthode sans route reçoit `405` du routage, qui passe avant le pare-feu : la règle protège les routes d'écriture, présentes et futures |
 | Validation de la création | Un test par cas : `description` vide ou faite d'espaces, `technician_identity` vide ou de 256 caractères (255 accepté), `priority` hors de l'enum ou en minuscules, mauvais type, `null`, champ manquant, `{}`, `[]`. `422` avec les chemins en snake_case, aucun nom de classe, rien d'écrit en base |
 | Corps de la création | `400` pour un JSON malformé et un corps vide (avec ou sans `Content-Type`) ; `415` pour `text/plain`, un formulaire ou l'absence de `Content-Type` |
 | Violation de l'index | Pendant le `flush()`, un écouteur insère une intervention active concurrente : la vraie violation de l'index PostgreSQL donne un `409` sans rien écrire. La requête suivante, sur le même noyau sans redémarrage (`disableReboot()`, comme dans la boucle du mode worker), crée normalement |
@@ -494,6 +493,7 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 | Contrat OpenAPI | Chaque réponse des tests d'une opération documentée est validée contre `docs/openapi.json` (code, type de média, en-têtes obligatoires, schéma du corps). Les tests du validateur prouvent qu'il refuse un champ en trop, une valeur hors enum, un code ou un type de média non documenté, un `WWW-Authenticate` absent. Chaque exemple respecte son schéma |
 | Documentation | `/api/doc` ne charge que des fichiers servis par l'application, tous en `200` ; `/api/doc.json` est identique à `docs/openapi.json`, en OpenAPI 3.1, limité aux trois routes, avec `bearerAuth` sur le `POST` et le `PATCH` seulement |
 | Page de supervision | `/` répond `200` avec les URLs de l'API en attributs `data-*`, sans aucune donnée d'antenne ni aucun token dans le HTML ; la feuille Bootstrap est servie par AssetMapper, et la page ne contient aucune URL `https://` |
+| Niveaux de journal | `400`, `404`, `405`, `415` et `422` journalisés en `info` ; une `HttpException` `500` ou `503` et une exception inattendue en `critical`. Le test exécute le vrai journaliseur d'erreurs de Symfony avec la configuration de l'application, seule la sortie est remplacée |
 | Fumée | L'application démarre en environnement `test`, sur la base `_test`, dont le schéma vient des migrations |
 
 **Transactions et DAMA.** Dans les tests, la transaction du service est imbriquée dans celle de DAMA, sous la forme d'un *savepoint*. Le verrou `FOR UPDATE`, l'annulation jusqu'au *savepoint* et la violation réelle de l'index s'y comportent comme en production. Trois comportements ne peuvent pas être testés dans un seul processus : l'attente d'une requête sur le verrou d'une autre, la visibilité d'une ligne validée par une autre transaction, et un vrai `COMMIT`. Ils sont prouvés par les expériences ci-dessous.
@@ -521,7 +521,7 @@ La commande s'arrête au premier outil en échec, avec un code de sortie non nul
 | `name` | `varchar(255)` | NOT NULL |
 | `city` | `varchar(100)` | NOT NULL |
 | `status` | `varchar(4)` | NOT NULL, `CHECK (status IN ('UP','DOWN'))`, défaut `UP` |
-| `created_at` | `timestamptz` | NOT NULL |
+| `created_at` | `timestamptz(0)` | NOT NULL |
 
 Index :
 
@@ -537,8 +537,8 @@ Index :
 | `description` | `text` | NOT NULL |
 | `technician_identity` | `varchar(255)` | NOT NULL |
 | `priority` | `varchar(6)` | NOT NULL, `CHECK (priority IN ('LOW','MEDIUM','HIGH'))` |
-| `created_at` | `timestamptz` | NOT NULL |
-| `ended_at` | `timestamptz` | NULL, `CHECK (ended_at IS NULL OR ended_at >= created_at)` |
+| `created_at` | `timestamptz(0)` | NOT NULL |
+| `ended_at` | `timestamptz(0)` | NULL, `CHECK (ended_at IS NULL OR ended_at >= created_at)` |
 
 Index :
 
@@ -605,7 +605,7 @@ Ce que montrent les plans d'exécution :
 
 ## 8. Interface de supervision
 
-Page unique (`/`, `http://localhost:8080`) rendue par **Twig**, stylée avec **Bootstrap 5** (CSS uniquement), qui consomme l'API en **JavaScript avec `fetch` natif**. Conformément à la consigne, le temps consacré à cette partie a été limité à **45 minutes** : l'interface a été développée en 13 minutes, dont 7 pour la page et la clôture (PILOT-12) et 6 pour les filtres et la pagination (PILOT-13), hors exécution manuelle de la procédure de vérification.
+Page unique (`/`, `http://localhost:8080`) rendue par **Twig**, stylée avec **Bootstrap 5** (CSS uniquement), qui consomme l'API en **JavaScript avec `fetch` natif**. La consigne limite cette partie à **45 minutes** : l'interface a demandé environ **13 minutes de développement assisté par Claude Code** (génération du code, mesurée par les horodatages des commits), sans compter la relecture des plans ni la vérification manuelle dans le navigateur décrite plus bas.
 
 **Structure.**
 
@@ -705,11 +705,11 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 | Données de démonstration | Graine Faker fixe et dates passées fixes : jeu reproductible. Toute intervention créée ensuite par l'API sera toujours la plus récente de son antenne | Dates relatives à « maintenant » : le jeu changerait à chaque chargement, et une date tirée dans le futur ferait échouer la clôture (`CHECK (ended_at >= created_at)`) |
 | Bascule du statut | Dans l'entité `Intervention` : le constructeur passe l'antenne à `DOWN`, `close()` la repasse à `UP`. C'est toujours correct, puisque la création n'est autorisée que sans intervention active et que seule l'intervention active peut être clôturée | Bascule dans le service ou dans les factories : la règle serait écrite à plusieurs endroits, et un chemin d'écriture pourrait l'oublier |
 | Clôture | `PATCH /close`, `ended_at` fixé par le serveur | `PATCH` générique avec `ended_at` dans le corps : le client pourrait choisir l'heure de fin |
-| Corps envoyé à la clôture | Tout corps non vide refusé en `400`, `{}` compris | Corps ignoré : un client qui envoie `ended_at` croirait sa valeur retenue. `422` : il n'y a aucun champ à valider, la requête est mal formée en elle-même |
+| Corps envoyé à la clôture | Tout corps non vide refusé en `400`, `{}` compris : la route n'a rien à recevoir. À la création, les champs inconnus sont ignorés, comme les paramètres inconnus de la liste | Corps ignoré : un client qui envoie `ended_at` croirait sa valeur retenue. `422` : il n'y a aucun champ à valider, la requête est mal formée en elle-même |
 | Transaction de la clôture | Lecture de l'intervention, verrou sur son antenne, puis relecture de l'intervention avant `close()`. Création et clôture verrouillent d'abord l'antenne : ordre unique, pas d'interblocage | Verrouiller l'intervention seule : une création et une clôture simultanées ne s'attendraient pas, et l'antenne pourrait rester `UP` avec une intervention active. Verrouiller l'intervention puis l'antenne : ordre inverse de la création, risque d'interblocage. Pas de relecture : une clôture concurrente serait écrasée (mesuré) |
 | Erreurs | RFC 9457 Problem Details ; 409 pour les conflits d'état | Format maison : non standard |
 | Rendu des erreurs | Écouteur `kernel.exception` limité à `/api`, à la priorité **-1** : après l'écouteur d'exceptions du pare-feu Security (1) et la journalisation de Symfony (0), qui voient toujours l'exception, et avant le rendu par défaut (-128). Il délègue le corps au `ProblemNormalizer` du Serializer (violations comprises) et ne remplace que le `type`. Corps identique en dev et en prod (`debug: false` imposé) | Priorité positive : fournir une réponse arrête la propagation, les 500 ne seraient plus journalisés et Security ne verrait plus ses exceptions. JSON écrit à la main : on réécrirait ce que Symfony fournit déjà. Corps dépendant de `APP_DEBUG` : les tests (en debug) ne verraient pas ce que reçoit la prod |
-| Codes des erreurs métier | Les exceptions métier ne connaissent pas HTTP : leur statut (404 ou 409), leur `type` et leur `title` sont attribués par `ProblemDetailsFactory`, et leur `detail` donne le message métier. Le `404` générique reste réservé aux erreurs techniques (route inconnue, identifiant malformé). `framework.exceptions` les journalise au niveau `info` | Attribut `#[WithHttpStatus]` sur l'exception : le domaine dépendrait de HttpKernel. Sans niveau de journal dédié, chaque 409 serait journalisé en `CRITICAL` comme une exception non gérée |
+| Codes des erreurs métier | Les exceptions métier ne connaissent pas HTTP : leur statut (404 ou 409), leur `type` et leur `title` sont attribués par `ProblemDetailsFactory`, et leur `detail` donne le message métier. Le `404` générique reste réservé aux erreurs techniques (route inconnue, identifiant malformé). `framework.exceptions` les journalise au niveau `info`, comme les erreurs HTTP 4xx du routage et de la désérialisation (`400`, `404`, `405`, `415`, `422`), désignées par leur classe : une erreur 5xx reste en `CRITICAL` | Attribut `#[WithHttpStatus]` sur l'exception : le domaine dépendrait de HttpKernel. Sans niveau de journal dédié, chaque 409 serait journalisé en `CRITICAL` comme une exception non gérée, et chaque 4xx en `ERROR`. `HttpException` dans `framework.exceptions` : une `HttpException` 500 passerait aussi en `info` |
 | Pagination | `page` / `limit` (max 200) | Pagination par curseur : plus performante sur les pages lointaines, mais moins simple à consommer (voir section 10) |
 | Authentification | Bearer Token opaque, tokens en variable d'environnement, vérifiés par l'authentificateur `access_token` natif de Symfony | Basic Auth : mot de passe envoyé à chaque requête. JWT : surdimensionné pour une API entre machines |
 | Règles d'accès | Interdit sauf autorisation explicite : `GET` et `HEAD` sont publics sous `/api/`, toute autre méthode exige un token. Toute route d'écriture, présente ou future, est protégée sans liste à maintenir | Lister `POST` et `PATCH` : une future route `PUT` ou `DELETE` serait publique par oubli |
@@ -732,11 +732,13 @@ La **création** d'intervention n'est pas proposée dans l'interface, ce que le 
 ## 10. Limites et pistes d'amélioration
 
 - **Gestion des tokens :** passer d'une liste en variable d'environnement à une table `api_client` stockant des tokens **hachés**, avec expiration, révocation et rattachement à l'identité du technicien (qui permettrait de déduire `technician_identity` de l'authentification).
-- **CORS :** la règle « interdit sauf autorisation explicite » exige un token pour toute méthode autre que `GET` et `HEAD`, donc aussi pour la requête préliminaire `OPTIONS` d'un navigateur. Il faudra ouvrir `OPTIONS` (par exemple avec NelmioCorsBundle) si l'API est un jour appelée depuis une autre origine que la page de supervision.
+- **CORS :** aucune route ne répond à `OPTIONS` : la requête préliminaire d'un navigateur reçoit aujourd'hui `405` du routage, avant le pare-feu. Si l'API est un jour appelée depuis une autre origine que la page de supervision, il faudra répondre à ces requêtes (par exemple avec NelmioCorsBundle) et les laisser hors de la règle « interdit sauf autorisation explicite », qui exige un token pour toute méthode autre que `GET` et `HEAD`.
 - **Pagination par curseur (keyset)** sur `(created_at, id)` : avec `OFFSET`, les pages lointaines restent autour de **100 ms** sur 100 000 antennes, avec ou sans index (section 7), car PostgreSQL doit lire puis jeter toutes les lignes qui précèdent la page. Seul un curseur (`WHERE (created_at, id) > (:dernier_created_at, :dernier_id)`) les rend aussi rapides que la première, grâce à l'index `(created_at, id)` déjà en place. Le décompte `total`, qui parcourt toute la table sans filtre sélectif, pourrait alors devenir facultatif.
 - **Index partiel `(created_at, id) WHERE status = 'DOWN'`** : il rendrait la page et le comptage de `status=DOWN` presque instantanés, car une valeur rare est très sélective, contrairement à ce que laisse croire un raisonnement sur deux valeurs supposées équilibrées. Mesuré avec 1 % d'antennes `DOWN`, dans une transaction annulée : la page passe de 8 ms à 0,16 ms côté SQL, et le comptage de 13 ms à 1,4 ms. Il n'est pas ajouté, car les mesures restent sous le seuil de 100 ms.
 - **Recherche par ville :** le filtre `city` est une égalité stricte ; une recherche insensible à la casse ou partielle demanderait un index adapté (`citext` ou `pg_trgm`).
 - **Historique des interventions** d'une antenne : route `GET /api/antennas/{id}/interventions`, non demandée.
-- **Observabilité :** Monolog avec des logs JSON et des traces complètes (l'enregistreur par défaut de Symfony n'écrit que la classe, le message, le fichier et la ligne de l'exception), configuré pour ne plus remonter les 404 comme des erreurs (option `excluded_http_codes` du gestionnaire `fingers_crossed`), logs structurés des transitions de statut, métriques et limitation de débit (rate limiting) sur les routes d'écriture.
-- **Interface :** création d'intervention depuis la page et rafraîchissement automatique, hors du budget de 45 minutes.
+- **Observabilité :** Monolog avec des logs JSON et des traces complètes (l'enregistreur par défaut de Symfony n'écrit que la classe, le message, le fichier et la ligne de l'exception), logs structurés des transitions de statut, métriques et limitation de débit (rate limiting) sur les routes d'écriture.
+- **Interface :** création d'intervention depuis la page et rafraîchissement automatique, hors du budget de 45 minutes. Le bandeau d'alerte n'est jamais masqué : un message reste affiché après les chargements suivants, filtres et pagination compris. Aucun indicateur de chargement n'est affiché, ni à l'ouverture ni au changement de page.
+- **Schéma d'authentification :** selon la RFC 9110, le nom du schéma est insensible à la casse, mais l'extracteur natif de Symfony refuse `bearer` en minuscules (`401`). Il faudrait un extracteur d'en-tête personnalisé.
+- **Champs inconnus à la création :** ils sont ignorés, comme les paramètres inconnus de la liste. Un contrat plus strict les refuserait (option `allow_extra_attributes: false` du Serializer), avec une réponse `4xx` explicite à construire.
 - **FrankenPHP 1.13 :** passer à cette version dès que le modèle symfony-docker sera compatible avec Mercure 1.0.
