@@ -72,7 +72,7 @@ function antennaRow(antenna, onClose) {
 
 export function renderAntennas(tbody, antennas, onClose) {
     if (antennas.length === 0) {
-        const td = cell('Aucune antenne.');
+        const td = cell('Aucune antenne ne correspond à la recherche.');
         td.colSpan = COLUMN_COUNT;
         const tr = document.createElement('tr');
         tr.append(td);

@@ -7,6 +7,7 @@ namespace App\Tests\Dashboard;
 use App\Factory\AntennaFactory;
 use App\Factory\InterventionFactory;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
+use Symfony\Component\DomCrawler\Crawler;
 
 final class DashboardPageTest extends WebTestCase
 {
@@ -30,6 +31,17 @@ final class DashboardPageTest extends WebTestCase
         self::assertStringNotContainsString('Villeurbanne', $html);
         self::assertStringNotContainsString('Remplacement du module radio', $html);
         self::assertStringNotContainsString($antenna->getId()->toRfc4122(), $html);
+    }
+
+    public function testFiltersMatchWhatTheApiAccepts(): void
+    {
+        $crawler = self::createClient()->request('GET', '/');
+
+        self::assertSame('100', $crawler->filter('#filters input[name="city"]')->attr('maxlength'));
+        self::assertSame(
+            ['', 'UP', 'DOWN'],
+            $crawler->filter('#filters select[name="status"] option')->each(static fn (Crawler $option): string => (string) $option->attr('value')),
+        );
     }
 
     public function testPageContainsNoApiToken(): void

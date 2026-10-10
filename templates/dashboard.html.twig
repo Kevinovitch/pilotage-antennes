@@ -18,6 +18,26 @@
             </div>
         </div>
 
+        {# Applied on submit only (button or Enter key), never on each keystroke #}
+        <form id="filters" class="row g-2 align-items-end mb-3" role="search">
+            <div class="col-sm-6 col-lg-4">
+                <label for="filter-city" class="form-label">Ville (nom exact)</label>
+                <input type="search" id="filter-city" name="city" class="form-control" maxlength="100" placeholder="ex. Lyon">
+            </div>
+            <div class="col-sm-3 col-lg-2">
+                <label for="filter-status" class="form-label">Statut</label>
+                <select id="filter-status" name="status" class="form-select">
+                    <option value="">Tous</option>
+                    {% for status in enum_cases('App\\Enum\\AntennaStatus') %}
+                        <option value="{{ status.value }}">{{ status.value }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-auto">
+                <button type="submit" class="btn btn-primary">Filtrer</button>
+            </div>
+        </form>
+
         <div id="alert" class="alert d-none" role="alert"></div>
 
         <div class="table-responsive">

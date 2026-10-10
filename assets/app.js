@@ -8,7 +8,12 @@ const dashboard = document.getElementById('dashboard');
 const alertBox = document.getElementById('alert');
 const tbody = document.getElementById('antennas');
 const tokenInput = document.getElementById('api-token');
+const filtersForm = document.getElementById('filters');
 const api = createApiClient(dashboard.dataset);
+
+// Filters applied by the last submit, not what is currently typed
+const filters = { city: '', status: '' };
+let listController = null;
 
 // sessionStorage: the token is forgotten when the tab is closed
 tokenInput.value = sessionStorage.getItem(TOKEN_KEY) ?? '';
@@ -29,11 +34,35 @@ function errorMessage(error) {
     return error.status === 401 ? `${message} — token API absent ou invalide.` : message;
 }
 
+// The API refuses an empty filter with a 422: only filled ones are sent
+function listParams() {
+    const params = {};
+    if (filters.city !== '') {
+        params.city = filters.city;
+    }
+    if (filters.status !== '') {
+        params.status = filters.status;
+    }
+
+    return params;
+}
+
+// Each load cancels the previous one: a slow response can never overwrite a more recent one
 async function loadAntennas() {
+    listController?.abort();
+    const controller = new AbortController();
+    listController = controller;
+
     try {
-        const { data } = await api.listAntennas();
-        renderAntennas(tbody, data, closeIntervention);
+        const body = await api.listAntennas(listParams(), controller.signal);
+        if (controller.signal.aborted) {
+            return;
+        }
+        renderAntennas(tbody, body.data, closeIntervention);
     } catch (error) {
+        if (controller.signal.aborted) {
+            return;
+        }
         if (!(error instanceof ApiError)) {
             throw error;
         }
@@ -61,5 +90,13 @@ async function closeIntervention(button, interventionId) {
     }
     await loadAntennas();
 }
+
+filtersForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const form = new FormData(filtersForm);
+    filters.city = String(form.get('city')).trim();
+    filters.status = String(form.get('status'));
+    loadAntennas();
+});
 
 loadAntennas();
