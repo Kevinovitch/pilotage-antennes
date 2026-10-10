@@ -48,12 +48,13 @@ final class DashboardPageTest extends WebTestCase
         }
     }
 
-    public function testBootstrapStylesheetIsServedByAssetMapperWithoutCdn(): void
+    public function testEveryAssetIsServedByAssetMapperWithoutCdn(): void
     {
         $client = self::createClient();
         $crawler = $client->request('GET', '/');
 
         self::assertCount(1, $crawler->filter('link[rel="stylesheet"][href^="/assets/vendor/bootstrap/"]'));
-        self::assertStringNotContainsString('cdn.jsdelivr.net', (string) $client->getResponse()->getContent());
+        // Neither a CDN nor the es-module-shims polyfill that importmap() would load from ga.jspm.io
+        self::assertStringNotContainsString('https://', (string) $client->getResponse()->getContent());
     }
 }

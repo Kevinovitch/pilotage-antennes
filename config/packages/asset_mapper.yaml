@@ -4,6 +4,8 @@ framework:
         paths:
             - assets/
         missing_import_mode: strict
+        # Every current browser supports import maps: the default polyfill would be loaded from ga.jspm.io
+        importmap_polyfill: false
 
 when@prod:
     framework:
