@@ -23,8 +23,13 @@ async function request(url, options = {}) {
     return body;
 }
 
-export function createApiClient({ antennasUrl }) {
+export function createApiClient({ antennasUrl, closeUrl, idPlaceholder }) {
     return {
         listAntennas: () => request(antennasUrl),
+        // Neither body nor Content-Type: the server sets ended_at and refuses any body with a 400
+        closeIntervention: (interventionId, token) => request(closeUrl.replace(idPlaceholder, interventionId), {
+            method: 'PATCH',
+            headers: token === '' ? {} : { Authorization: `Bearer ${token}` },
+        }),
     };
 }

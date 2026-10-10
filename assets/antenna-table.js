@@ -33,20 +33,44 @@ function interventionCells(intervention) {
     ];
 }
 
-function antennaRow(antenna) {
+function closeButton(interventionId, onClose) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-sm btn-outline-primary text-nowrap';
+    button.textContent = 'Clôturer';
+    button.addEventListener('click', () => onClose(button, interventionId));
+
+    return button;
+}
+
+export function setCloseButtonBusy(button, busy) {
+    button.disabled = busy;
+    if (!busy) {
+        button.textContent = 'Clôturer';
+
+        return;
+    }
+
+    const spinner = document.createElement('span');
+    spinner.className = 'spinner-border spinner-border-sm me-1';
+    spinner.setAttribute('aria-hidden', 'true');
+    button.replaceChildren(spinner, 'Clôture…');
+}
+
+function antennaRow(antenna, onClose) {
     const tr = document.createElement('tr');
     tr.append(
         cell(antenna.name),
         cell(antenna.city),
         cell(badge(antenna.status, STATUS_BADGES[antenna.status])),
         ...interventionCells(antenna.last_intervention),
-        cell(),
+        antenna.last_intervention?.ended_at === null ? cell(closeButton(antenna.last_intervention.id, onClose)) : cell(),
     );
 
     return tr;
 }
 
-export function renderAntennas(tbody, antennas) {
+export function renderAntennas(tbody, antennas, onClose) {
     if (antennas.length === 0) {
         const td = cell('Aucune antenne.');
         td.colSpan = COLUMN_COUNT;
@@ -57,5 +81,5 @@ export function renderAntennas(tbody, antennas) {
         return;
     }
 
-    tbody.replaceChildren(...antennas.map((antenna) => antennaRow(antenna)));
+    tbody.replaceChildren(...antennas.map((antenna) => antennaRow(antenna, onClose)));
 }
